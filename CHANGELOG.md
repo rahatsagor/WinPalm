@@ -6,6 +6,9 @@
 
 - Deck buttons with an unexpected icon, action or click name show the default
   icon and label instead of breaking the Deck.
+- Voice typing sends the last moment of speech before it stops, so the end of
+  a phrase isn't cut off, and a new dictation waits for the previous one to
+  finish sending its audio.
 
 ## [1.0.0] - 2026-11-20
 
