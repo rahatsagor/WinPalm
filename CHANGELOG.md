@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Windows app
+
+- Saving or importing a deck that is too large to send between the phone and
+  the PC now says how much to trim. Before, a phone save over the limit
+  dropped the connection without an answer. Larger decks saved earlier still
+  open and can be exported, and you can trim them on the phone: remove pages
+  or buttons until the deck fits, and it saves then.
+
 ### Phone client
 
 - Deck buttons with an unexpected icon, action or click name show the default

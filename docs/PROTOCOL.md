@@ -296,6 +296,11 @@ and a symbol name to 128. `color` is `#rgb`, `#rgba`, `#rrggbb` or
 `#rrggbbaa`. The PC rejects a deck that breaks these limits, and the sender
 gets a `notice` explaining why.
 
+The whole deck, as compact JSON, may be up to 1 044 480 bytes (UTF-8), 4 KiB
+under the 1 MiB message limit so a `deckSave` always fits. The PC refuses a
+larger save or import, but still loads a larger deck saved earlier so it can
+be exported or trimmed.
+
 Page IDs must be unique across a Deck. Button IDs must be unique within their
 page. Invalid native imports and phone saves leave the previous Deck and
 revision intact.
