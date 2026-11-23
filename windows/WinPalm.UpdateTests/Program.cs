@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.IO.Compression;
 using System.Net;
 using System.Security.Cryptography;
@@ -104,6 +105,10 @@ sealed class Tests
       Sync("input origin recognizes only WinPalm's event marker", InputOriginMarker);
       Sync("current input origin follows the message extra info", InputOriginCurrent);
       Sync("paired devices may approve only when the owner allows it", InputOriginMayGrant);
+      Sync("speech language prefers an exact match then the same language", SpeechLanguageMatches);
+      Sync("speech language never substitutes another language for a named locale", SpeechLanguageForeign);
+      Sync("speech language without a locale falls back to the Windows or first language", SpeechLanguageDefault);
+      Sync("unavailable speech language names the language and the phone keyboard", SpeechLanguageMessage);
       Sync("ClampOverlayOrigin keeps stacked approval prompts inside small screens", OverlayOriginClampsInsideWorkingArea);
     }
     finally { try { Directory.Delete(root, true); } catch { } }
@@ -146,6 +151,44 @@ sealed class Tests
       True(InputOrigin.MayGrant(true));
     }
     finally { InputOrigin.CurrentExtraInfo = original; }
+  }
+
+  private static readonly CultureInfo[] Installed = [CultureInfo.GetCultureInfo("en-US"), CultureInfo.GetCultureInfo("en-GB"), CultureInfo.GetCultureInfo("de-DE")];
+
+  private void SpeechLanguageMatches()
+  {
+    Equal("en-GB", SpeechLanguage.Match(Installed, "en-gb")?.Name);
+    Equal("de-DE", SpeechLanguage.Match(Installed, "de-AT")?.Name);
+    Equal("en-US", SpeechLanguage.Match(Installed, "en-AU")?.Name);
+    Equal("de-DE", SpeechLanguage.Match(Installed, "de")?.Name);
+  }
+
+  private void SpeechLanguageForeign()
+  {
+    True(SpeechLanguage.Match(Installed, "fr-FR") is null);
+    True(SpeechLanguage.Match(Installed, "not a locale") is null);
+    True(SpeechLanguage.Match([], "en-US") is null);
+  }
+
+  private void SpeechLanguageDefault()
+  {
+    foreach (var locale in new string?[] { null, "", "  " })
+    {
+      var match = SpeechLanguage.Match(Installed, locale);
+      True(match is not null);
+      Equal((Installed.FirstOrDefault(culture => culture.Equals(CultureInfo.CurrentUICulture)) ?? Installed[0]).Name, match!.Name);
+    }
+    True(SpeechLanguage.Match([], null) is null);
+  }
+
+  private void SpeechLanguageMessage()
+  {
+    var french = SpeechLanguage.Unavailable("fr-FR");
+    True(french.Contains(CultureInfo.GetCultureInfo("fr-FR").DisplayName));
+    True(french.Contains("phone’s keyboard"));
+    var invalid = SpeechLanguage.Unavailable("not a locale");
+    True(invalid.Contains("not a locale"));
+    True(invalid.Contains("phone’s keyboard"));
   }
 
   private void OverlappingPauses()

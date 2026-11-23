@@ -14,6 +14,10 @@
 
 ### Windows app
 
+- Voice typing says when this PC has no offline speech language for your
+  phone's language, and how to install it or use the microphone on your
+  phone's keyboard instead, rather than typing text recognized in another
+  language.
 - Saving or importing a deck that is too large to send between the phone and
   the PC now says how much to trim. Before, a phone save over the limit
   dropped the connection without an answer. Larger decks saved earlier still

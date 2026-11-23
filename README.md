@@ -221,7 +221,7 @@ Find Start Menu, Store and portable apps. Launch, switch, minimize and request a
 <img src="docs/media/voice.webp" width="100%" alt="WinPalm voice typing with an illustrated Windows transcription" />
 
 #### Local voice typing
-Speak into your phone and let a compatible installed Windows recognizer type on the PC. Audio stays on your network. Requires trusted HTTPS and a supported offline speech language; check setup in General.
+Speak into your phone and let a compatible installed Windows recognizer type on the PC. Audio stays on your network. Requires trusted HTTPS and an installed offline speech language for your phone's language; check setup in General. If this PC has no recognizer for that language, WinPalm says so instead of typing text recognized in another language, and you can use the microphone on your phone's keyboard instead.
 
 </td>
 </tr>
@@ -349,7 +349,7 @@ Start with the **[documentation](https://winpalm.rsapplication.com/docs/)** for 
 - **Microphone unavailable:** open **Settings → Keyboard → Dictation setup** on the phone. Export the public certificate from **Phone setup → Encrypted HTTPS & Voice Typing** on the PC, verify its fingerprint, trust it on your phone, and connect using HTTPS. On iPhone, also enable full trust in **Settings → General → About → Certificate Trust Settings**. Never transfer the private key.
 - **Paired devices cannot be loaded:** quit and reopen WinPalm after restoring access to its data folder or using the version that wrote the file. Phone tokens are retained. To intentionally start over, back up the data folder, then use **Devices → Remove all** and pair again.
 - **HTTPS authority changed:** damaged or inconsistent certificate files may require a new local authority. Verify its new fingerprint, trust the new public certificate on each phone and remove the obsolete authority. An ordinary server-certificate renewal keeps the existing authority.
-- **Speech will not start:** choose **General → Check setup** on Windows. Install or repair a compatible offline speech language, then restart WinPalm. Recognition support and quality depend on the installed recognizer.
+- **Speech will not start:** choose **General → Check setup** on Windows. Install or repair a compatible offline speech language, including the one your phone uses, then restart WinPalm. Recognition support and quality depend on the installed recognizer.
 - **Need a diagnostic report:** run **Test-WinPalm.cmd** from the app folder. Its disposable checks cover the native DLL, storage, icons, server, pairing and pause/revocation. The optional input test uses a temporary editor; leave the PC idle while it runs.
 
 Reports are saved to `%TEMP%\WinPalm-selftest.json` and `%TEMP%\WinPalm-input-test.json`. When [reporting a bug](https://github.com/rahatsagor/WinPalm/issues), include your Windows version, architecture, keyboard layout and phone/browser. Hardware and speech behavior require checks on the actual PC.

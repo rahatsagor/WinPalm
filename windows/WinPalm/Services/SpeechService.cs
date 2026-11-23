@@ -54,10 +54,10 @@ internal sealed class SpeechService : IDisposable
     try
     {
       var recognizers = SpeechRecognitionEngine.InstalledRecognizers();
-      var recognizer = recognizers.FirstOrDefault(r => string.Equals(r.Culture.Name, locale, StringComparison.OrdinalIgnoreCase))
-          ?? recognizers.FirstOrDefault(r => r.Culture.TwoLetterISOLanguageName == locale?.Split('-')[0])
-          ?? recognizers.FirstOrDefault(r => r.Culture.Equals(CultureInfo.CurrentUICulture)) ?? recognizers.FirstOrDefault();
-      if (recognizer is null) return Fail("No compatible offline Windows recognizer is installed. Open WinPalm → General → Windows speech settings and install an offline speech language.");
+      if (recognizers.Count == 0) return Fail("No compatible offline Windows recognizer is installed. Open WinPalm → General → Windows speech settings and install an offline speech language.");
+      var culture = SpeechLanguage.Match([.. recognizers.Select(r => r.Culture)], locale);
+      var recognizer = culture is null ? null : recognizers.FirstOrDefault(r => r.Culture.Equals(culture));
+      if (recognizer is null) return Fail(SpeechLanguage.Unavailable(locale!));
       stage = $"open the {recognizer.Culture.DisplayName} recognizer";
       var engine = new SpeechRecognitionEngine(recognizer);
       var stream = new PcmAudioStream(); var session = new Session(engine, stream, requestId);
