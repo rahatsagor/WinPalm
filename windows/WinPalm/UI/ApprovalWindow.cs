@@ -16,7 +16,7 @@ internal sealed class ApprovalWindow : Form
   private readonly int stackIndex;
   private readonly PalmButton denyButton, allowButton;
   private bool grantRefused;
-  private const string RefusedCaption = "Use this PC’s own mouse, touchpad or keyboard to allow access.";
+  private const string RefusedCaption = "Use this PC’s own mouse, touchpad or keyboard to allow access. You can let paired devices approve in WinPalm → Devices.";
   private string Prompt => screenRequest ? $"Allow \"{deviceName}\" to view this PC's screen?" : $"Allow \"{deviceName}\" to control this PC?";
   private string Detail => screenRequest
       ? $"{(string.IsNullOrWhiteSpace(model) ? "Device" : model)} at {address}. Only approve a device you recognize. {(remembered ? "This paired device stays allowed until you revoke access in Devices." : "Access lasts for this connection only.")} This request expires after one minute."

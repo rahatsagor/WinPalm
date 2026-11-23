@@ -146,8 +146,9 @@ between smooth motion, lower bandwidth, sharper text, or lossless HD text.
 
 Screen mirroring is optional and separately permissioned. Enable **Allow screen
 mirroring** in WinPalm's **Settings → General**, then grant access to your phone
-in **Settings → Devices**. You can also ask for approval on the PC from the
-phone. Video travels directly between the PC and phone over encrypted WebRTC,
+in **Settings → Devices**. A phone can ask, but you approve on the PC with its
+own mouse, touchpad or keyboard, unless you let paired devices approve requests
+under **Devices**. Video travels directly between the PC and phone over encrypted WebRTC,
 with no cloud relay. WinPalm captures no desktop audio and saves no screen
 recordings. Viewing stops when you leave the Display tab, pause control, or
 the PC locks, sleeps, or turns off its displays. Read the [screen mirroring

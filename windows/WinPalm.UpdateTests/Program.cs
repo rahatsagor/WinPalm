@@ -103,6 +103,7 @@ sealed class Tests
       Sync("LinkPolicy gates file, terminal, file-server and VNC links behind PowerShell permission", LinkPolicyGatesShellSchemes);
       Sync("input origin recognizes only WinPalm's event marker", InputOriginMarker);
       Sync("current input origin follows the message extra info", InputOriginCurrent);
+      Sync("paired devices may approve only when the owner allows it", InputOriginMayGrant);
       Sync("ClampOverlayOrigin keeps stacked approval prompts inside small screens", OverlayOriginClampsInsideWorkingArea);
     }
     finally { try { Directory.Delete(root, true); } catch { } }
@@ -128,6 +129,21 @@ sealed class Tests
       True(InputOrigin.CurrentIsFromWinPalm);
       InputOrigin.CurrentExtraInfo = () => 0;
       False(InputOrigin.CurrentIsFromWinPalm);
+    }
+    finally { InputOrigin.CurrentExtraInfo = original; }
+  }
+
+  private void InputOriginMayGrant()
+  {
+    var original = InputOrigin.CurrentExtraInfo;
+    try
+    {
+      InputOrigin.CurrentExtraInfo = () => (nint)InputOrigin.Marker;
+      False(InputOrigin.MayGrant(false));
+      True(InputOrigin.MayGrant(true));
+      InputOrigin.CurrentExtraInfo = () => 0;
+      True(InputOrigin.MayGrant(false));
+      True(InputOrigin.MayGrant(true));
     }
     finally { InputOrigin.CurrentExtraInfo = original; }
   }

@@ -8,6 +8,9 @@
   screen-mirroring prompts, and the settings that turn on screen mirroring or
   PowerShell commands, ignore clicks and keys WinPalm sends for a phone.
   Approve them with the PC's own mouse, touchpad or keyboard.
+- If every paired device is yours, turn on **Let paired devices approve
+  requests** in Devices so a phone can approve requests when the PC's own
+  keyboard and mouse aren't at hand. Turning it on needs the PC's own input.
 
 ### Windows app
 

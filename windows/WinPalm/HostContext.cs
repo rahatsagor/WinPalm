@@ -229,6 +229,13 @@ internal sealed class HostContext : ApplicationContext
   /// describes the message being handled.
   internal bool AllowsGrant()
   {
+    if (InputOrigin.MayGrant(Preferences.AllowDeviceApprovals)) return true;
+    System.Media.SystemSounds.Beep.Play();
+    return false;
+  }
+  /// Turning on "Let paired devices approve requests" always needs the PC's own input.
+  internal bool AllowsOwnerOnlyGrant()
+  {
     if (!InputOrigin.CurrentIsFromWinPalm) return true;
     System.Media.SystemSounds.Beep.Play();
     return false;

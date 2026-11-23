@@ -589,6 +589,26 @@ internal sealed class MainWindow : Form
     var trustIntact = host.Snapshot.GetProperty("trustStoreIntact").GetBoolean();
     lastDevicesDigest = host.Snapshot.GetProperty("connected").GetRawText() + "|" + host.Snapshot.GetProperty("trusted").GetRawText() + "|" + trustIntact;
 
+    var approvalsCard = new SurfaceCard("Approvals");
+    SettingToggleRow? approvalsToggle = null;
+    approvalsToggle = new SettingToggleRow(
+      "Let paired devices approve requests",
+      "Paired devices can then use their trackpad and keyboard to approve pairing and screen-mirroring requests, and to turn on screen mirroring or PowerShell commands. Leave this off unless every paired device is yours. Turning it on needs this PC’s own mouse, touchpad or keyboard.",
+      host.Preferences.AllowDeviceApprovals,
+      value =>
+      {
+        if (value && !host.AllowsOwnerOnlyGrant())
+        {
+          approvalsToggle?.SetChecked(false);
+          return;
+        }
+        Action(() => { host.Preferences.AllowDeviceApprovals = value; Save(); });
+      },
+      IconKind.Shield,
+      BadgeTone.Warning);
+    approvalsCard.AddRow(approvalsToggle, dividerAbove: false);
+    page.AddBlock(approvalsCard);
+
     var activeCard = new SurfaceCard("Connected Now", "Phones currently controlling this PC. Disconnecting closes the live session without revoking trust.");
     if (connected.Length == 0)
     {

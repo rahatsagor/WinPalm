@@ -15,4 +15,7 @@ internal static class InputOrigin
   internal static bool IsFromWinPalm(nint extraInfo) => extraInfo == (nint)Marker;
   /// Only valid while the window is handling the click or key message.
   internal static bool CurrentIsFromWinPalm => IsFromWinPalm(CurrentExtraInfo());
+  /// Whether the input being handled may turn something on, given whether the
+  /// owner lets paired devices approve requests.
+  internal static bool MayGrant(bool devicesMayApprove) => devicesMayApprove || !CurrentIsFromWinPalm;
 }

@@ -12,7 +12,9 @@ that turn on screen mirroring or PowerShell commands, ignore clicks and keys
 WinPalm generates for a device. Approve them with this PC's own mouse, touchpad
 or keyboard. Windows doesn't report which process sent an input message, so
 WinPalm recognizes its own input by the marker it puts on every event it sends.
-A device can still use other apps on the PC, so pair only devices you trust.
+If every paired device is yours, you can turn on **Let paired devices approve
+requests** in **Devices**; turning it on needs the PC's own input. A device can
+still use other apps on the PC, so pair only devices you trust.
 
 An unreadable, corrupt or unsupported-version paired-device file stays in
 place. Token reconnects and remembered pairing receive a retryable refusal;
@@ -36,7 +38,7 @@ App-opening sequences wait for the intended window to become active, with a boun
 
 Screen mirroring is off by default and needs both the global General setting and a separate device grant made on the PC. Existing and newly paired devices start without screen access. Remembered grants survive token reconnects and reset on re-pairing; a temporary connection's grant lasts only for that session. A connection cannot inherit a remembered device's grant by claiming its device ID. Permission to control the PC does not itself grant permission to see the screen.
 
-A connected phone may request screen access, including when the global setting is off. Requests expire after one minute and are limited per session, device/address, and globally. Only the native PC approval action, answered with the PC's own input, grants access and enables global viewing. Approval does not start capture. Pause, lock, sleep, revocation, re-pairing, disconnect and client cancellation invalidate pending requests, and the desktop UI checks the authoritative pending list before showing a prompt.
+A connected phone may request screen access, including when the global setting is off. Requests expire after one minute and are limited per session, device/address, and globally. Only the native PC approval action, answered with the PC's own input unless you let paired devices approve requests, grants access and enables global viewing. Approval does not start capture. Pause, lock, sleep, revocation, re-pairing, disconnect and client cancellation invalidate pending requests, and the desktop UI checks the authoritative pending list before showing a prompt.
 
 The owner grants access to the contents of a selected monitor, including visible applications and notifications. Native DXGI capture stays on the interactive desktop and never switches to a secure desktop or bypasses protected video. Windows session/power events and an input-desktop check stop viewing when the desktop becomes unavailable. A removed monitor ends the view; a surviving monitor's mode or rotation change rebuilds capture. Pointer relocation also needs ordinary Windows input permission.
 
