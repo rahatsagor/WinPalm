@@ -9,6 +9,8 @@
   dropped the connection without an answer. Larger decks saved earlier still
   open and can be exported, and you can trim them on the phone: remove pages
   or buttons until the deck fits, and it saves then.
+- Resetting the deck in Settings shows an error if it can't be saved,
+  instead of appearing to succeed.
 
 ### Phone client
 

@@ -253,7 +253,7 @@ fn dispatch(request: Value) -> Result<Value, String> {
             Ok(Value::Null)
         }
         "resetDeck" => {
-            host.reset_deck();
+            host.reset_deck().map_err(|e| e.to_string())?;
             Ok(Value::Null)
         }
         "certificate" => Ok(json!(base64::prelude::BASE64_STANDARD.encode(host.ca_certificate()))),

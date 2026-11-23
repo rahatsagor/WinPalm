@@ -766,7 +766,12 @@ internal sealed class MainWindow : Form
     var resetBtn = new PalmButton("Reset deck…", () =>
     {
       if (ShowModal(() => PalmDialog.Confirm(this, "Reset to Windows starter deck?", "Every shared Deck page and button will be replaced with the default Windows layout. Export first if you want a backup.", "Reset deck", destructive: true)))
-        Action(() => { CoreBridge.Call(new { op = "resetDeck" }); Navigate("Deck"); });
+        Action(() =>
+        {
+          try { CoreBridge.Call(new { op = "resetDeck" }); }
+          catch (InvalidOperationException error) { throw new InvalidOperationException($"Couldn’t reset the deck: {error.Message}", error); }
+          Navigate("Deck");
+        });
     }, ButtonTone.Danger, IconKind.Refresh, compact: true);
 
     var manageCard = new SurfaceCard("Backup & Reset");
