@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Phone client
+
+- Deck buttons with an unexpected icon, action or click name show the default
+  icon and label instead of breaking the Deck.
+
 ## [1.0.0] - 2026-11-20
 
 See your Windows PC's screen on your phone while you use the trackpad or
