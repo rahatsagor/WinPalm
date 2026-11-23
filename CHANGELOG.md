@@ -9,6 +9,8 @@
 - Voice typing sends the last moment of speech before it stops, so the end of
   a phrase isn't cut off, and a new dictation waits for the previous one to
   finish sending its audio.
+- Voice typing filters microphone audio before converting it for the PC,
+  so high-pitched sounds no longer fold into distortion the recognizer hears.
 
 ## [1.0.0] - 2026-11-20
 
