@@ -2851,9 +2851,9 @@ Full text: SHA-256 30fefc3a7d6a0041541858293bcbea2dde4caa4c0a5802f996a7f7e8c0085
 
 ==============================================================================
 
-Source: https://www.npmjs.com/package/@babel/helper-string-parser/v/7.29.11
+Source: https://www.npmjs.com/package/@babel/helper-string-parser/v/7.29.15
 
-@babel/helper-string-parser 7.29.11
+@babel/helper-string-parser 7.29.15
 License: MIT
 
 --- LICENSE ---
@@ -2871,9 +2871,9 @@ Full text: SHA-256 8f08c824b2bb54eda2b6ee6053d2eeed46877b3b7b2ef3f60fc2b9fa580f5
 
 ==============================================================================
 
-Source: https://www.npmjs.com/package/@babel/parser/v/7.29.11
+Source: https://www.npmjs.com/package/@babel/parser/v/7.29.15
 
-@babel/parser 7.29.11
+@babel/parser 7.29.15
 License: MIT
 
 --- LICENSE ---
@@ -2881,9 +2881,9 @@ Full text: SHA-256 5937a76954e9322bac4f3ada3634b2d01cdf22bd05c630f7ec672c5487a81
 
 ==============================================================================
 
-Source: https://www.npmjs.com/package/@babel/types/v/7.29.11
+Source: https://www.npmjs.com/package/@babel/types/v/7.29.15
 
-@babel/types 7.29.11
+@babel/types 7.29.15
 License: MIT
 
 --- LICENSE ---
@@ -2901,9 +2901,9 @@ Full text: SHA-256 928e59141142e3b9b68a2403e490c6a73ac90833066c5d6f876e2de108e06
 
 ==============================================================================
 
-Source: https://www.npmjs.com/package/@lucide/vue/v/1.67.0
+Source: https://www.npmjs.com/package/@lucide/vue/v/1.71.0
 
-@lucide/vue 1.67.0
+@lucide/vue 1.71.0
 License: ISC
 
 --- LICENSE ---
@@ -2911,9 +2911,9 @@ Full text: SHA-256 ee35498e6684b30c9efaae009415884772f4450b3f6a3ae49103cd550a2c8
 
 ==============================================================================
 
-Source: https://www.npmjs.com/package/@vue/compiler-core/v/3.5.44
+Source: https://www.npmjs.com/package/@vue/compiler-core/v/3.5.45
 
-@vue/compiler-core 3.5.44
+@vue/compiler-core 3.5.45
 License: MIT
 
 --- LICENSE ---
@@ -2921,9 +2921,9 @@ Full text: SHA-256 10aeeaa8da381d0bd3b7a64a9f29d4787d7d6a6a968d85c7db7e89b48c973
 
 ==============================================================================
 
-Source: https://www.npmjs.com/package/@vue/compiler-dom/v/3.5.44
+Source: https://www.npmjs.com/package/@vue/compiler-dom/v/3.5.45
 
-@vue/compiler-dom 3.5.44
+@vue/compiler-dom 3.5.45
 License: MIT
 
 --- LICENSE ---
@@ -2931,9 +2931,9 @@ Full text: SHA-256 10aeeaa8da381d0bd3b7a64a9f29d4787d7d6a6a968d85c7db7e89b48c973
 
 ==============================================================================
 
-Source: https://www.npmjs.com/package/@vue/compiler-sfc/v/3.5.44
+Source: https://www.npmjs.com/package/@vue/compiler-sfc/v/3.5.45
 
-@vue/compiler-sfc 3.5.44
+@vue/compiler-sfc 3.5.45
 License: MIT
 
 --- LICENSE ---
@@ -2941,9 +2941,9 @@ Full text: SHA-256 10aeeaa8da381d0bd3b7a64a9f29d4787d7d6a6a968d85c7db7e89b48c973
 
 ==============================================================================
 
-Source: https://www.npmjs.com/package/@vue/compiler-ssr/v/3.5.44
+Source: https://www.npmjs.com/package/@vue/compiler-ssr/v/3.5.45
 
-@vue/compiler-ssr 3.5.44
+@vue/compiler-ssr 3.5.45
 License: MIT
 
 --- LICENSE ---
@@ -2951,9 +2951,9 @@ Full text: SHA-256 10aeeaa8da381d0bd3b7a64a9f29d4787d7d6a6a968d85c7db7e89b48c973
 
 ==============================================================================
 
-Source: https://www.npmjs.com/package/@vue/reactivity/v/3.5.44
+Source: https://www.npmjs.com/package/@vue/reactivity/v/3.5.45
 
-@vue/reactivity 3.5.44
+@vue/reactivity 3.5.45
 License: MIT
 
 --- LICENSE ---
@@ -2961,9 +2961,9 @@ Full text: SHA-256 10aeeaa8da381d0bd3b7a64a9f29d4787d7d6a6a968d85c7db7e89b48c973
 
 ==============================================================================
 
-Source: https://www.npmjs.com/package/@vue/runtime-core/v/3.5.44
+Source: https://www.npmjs.com/package/@vue/runtime-core/v/3.5.45
 
-@vue/runtime-core 3.5.44
+@vue/runtime-core 3.5.45
 License: MIT
 
 --- LICENSE ---
@@ -2971,9 +2971,9 @@ Full text: SHA-256 10aeeaa8da381d0bd3b7a64a9f29d4787d7d6a6a968d85c7db7e89b48c973
 
 ==============================================================================
 
-Source: https://www.npmjs.com/package/@vue/runtime-dom/v/3.5.44
+Source: https://www.npmjs.com/package/@vue/runtime-dom/v/3.5.45
 
-@vue/runtime-dom 3.5.44
+@vue/runtime-dom 3.5.45
 License: MIT
 
 --- LICENSE ---
@@ -2981,9 +2981,9 @@ Full text: SHA-256 10aeeaa8da381d0bd3b7a64a9f29d4787d7d6a6a968d85c7db7e89b48c973
 
 ==============================================================================
 
-Source: https://www.npmjs.com/package/@vue/server-renderer/v/3.5.44
+Source: https://www.npmjs.com/package/@vue/server-renderer/v/3.5.45
 
-@vue/server-renderer 3.5.44
+@vue/server-renderer 3.5.45
 License: MIT
 
 --- LICENSE ---
@@ -2991,9 +2991,9 @@ Full text: SHA-256 10aeeaa8da381d0bd3b7a64a9f29d4787d7d6a6a968d85c7db7e89b48c973
 
 ==============================================================================
 
-Source: https://www.npmjs.com/package/@vue/shared/v/3.5.44
+Source: https://www.npmjs.com/package/@vue/shared/v/3.5.45
 
-@vue/shared 3.5.44
+@vue/shared 3.5.45
 License: MIT
 
 --- LICENSE ---
@@ -3081,9 +3081,9 @@ Full text: SHA-256 49d414f08c7ec11119c7d32ff578334efb17d07718bad8ebc9711eb847b58
 
 ==============================================================================
 
-Source: https://www.npmjs.com/package/tailwindcss/v/4.3.4
+Source: https://www.npmjs.com/package/tailwindcss/v/4.3.5
 
-tailwindcss 4.3.4
+tailwindcss 4.3.5
 License: MIT
 
 --- LICENSE ---
@@ -3101,9 +3101,9 @@ Full text: SHA-256 d446a8c73d7bbe4872d6524b15ae206f9a2d7eb53f8c9cb6e6c893a43acc5
 
 ==============================================================================
 
-Source: https://www.npmjs.com/package/vite/v/8.3.5
+Source: https://www.npmjs.com/package/vite/v/8.3.7
 
-vite 8.3.5
+vite 8.3.7
 License: MIT
 
 --- LICENSE.md ---
@@ -3111,9 +3111,9 @@ Full text: SHA-256 af456c6455a9739f4375868a21f905ac5250f15ebe1e4eaea5ab5a42ed78b
 
 ==============================================================================
 
-Source: https://www.npmjs.com/package/vue/v/3.5.44
+Source: https://www.npmjs.com/package/vue/v/3.5.45
 
-vue 3.5.44
+vue 3.5.45
 License: MIT
 
 --- LICENSE ---
