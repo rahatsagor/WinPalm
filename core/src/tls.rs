@@ -228,13 +228,24 @@ fn build_identity(dir: &Path, names: &[String], reissue: bool, replace_authority
     let ca_key = std::fs::read_to_string(&paths.ca_key).ok().and_then(|pem| KeyPair::from_pem(&pem).ok());
     let ca_der = std::fs::read(&paths.ca_cert).ok();
 
-    let (ca_key, ca_der, mut current) = match (ca_key, ca_der, meta.take()) {
-        (Some(key), Some(der), Some(meta))
-            if !replace_authority && meta.ca_expires > renew_cutoff && ca_matches_key(&der, &key) =>
-        {
-            (key, der, meta)
+    let saved = match (ca_key, ca_der) {
+        (Some(key), Some(der)) if !replace_authority && ca_matches_key(&der, &key) => {
+            let issuer = Issuer::from_ca_cert_der(&pki_types::CertificateDer::from(der.as_slice()), &key);
+            x509_parser::parse_x509_certificate(&der)
+                .ok()
+                .filter(|_| issuer.is_ok())
+                .map(|(_, cert)| {
+                    let name = cert.subject().iter_common_name().next().and_then(|cn| cn.as_str().ok());
+                    (name.unwrap_or_default().to_string(), cert.validity().not_after.timestamp())
+                })
+                .filter(|(_, expires)| *expires > renew_cutoff)
+                .map(|(name, expires)| (key, der, name, expires))
         }
-        _ => {
+        _ => None,
+    };
+    let (ca_key, ca_der, ca_name, ca_expires) = match saved {
+        Some(saved) => saved,
+        None => {
             if paths.ca_cert.exists() {
                 tracing::warn!("replacing the local HTTPS authority; devices must trust its new certificate");
             }
@@ -246,16 +257,27 @@ fn build_identity(dir: &Path, names: &[String], reissue: bool, replace_authority
             let cert = ca_params(&name, expires).self_signed(&key)?;
             store::save_bytes(&paths.ca_key, key.serialize_pem().as_bytes())?;
             store::save_bytes(&paths.ca_cert, cert.der())?;
-            let meta =
-                Meta { ca_name: name, ca_expires: expires.unix_timestamp(), leaf_names: vec![], leaf_expires: 0 };
-            (key, cert.der().to_vec(), meta)
+            meta = None;
+            (key, cert.der().to_vec(), name, expires.unix_timestamp())
         }
     };
+    let mut current =
+        meta.take().unwrap_or(Meta { ca_name: ca_name.clone(), ca_expires, leaf_names: vec![], leaf_expires: 0 });
+    if current.ca_name != ca_name || current.ca_expires != ca_expires {
+        changed = true;
+        current.ca_name = ca_name;
+        current.ca_expires = ca_expires;
+    }
 
     let leaf_key = std::fs::read_to_string(&paths.leaf_key).ok().and_then(|pem| KeyPair::from_pem(&pem).ok());
     let leaf_der = std::fs::read(&paths.leaf_cert).ok();
     let (leaf_key, leaf_der) = match (leaf_key, leaf_der) {
-        (Some(key), Some(der)) if !reissue && current.leaf_names == names && current.leaf_expires > renew_cutoff => {
+        (Some(key), Some(der))
+            if !reissue
+                && current.leaf_names == names
+                && current.leaf_expires > renew_cutoff
+                && verify_chain(&ca_der, &der, names).is_ok() =>
+        {
             (key, der)
         }
         _ => {
@@ -274,10 +296,7 @@ fn build_identity(dir: &Path, names: &[String], reissue: bool, replace_authority
             params.not_before = now - Duration::days(1);
             let expires = now + Duration::days(LEAF_DAYS);
             params.not_after = expires;
-            let issuer = Issuer::new(
-                ca_params(&current.ca_name, OffsetDateTime::from_unix_timestamp(current.ca_expires).unwrap_or(expires)),
-                &ca_key,
-            );
+            let issuer = Issuer::from_ca_cert_der(&pki_types::CertificateDer::from(ca_der.as_slice()), &ca_key)?;
             let cert = params.signed_by(&key, &issuer)?;
             store::save_bytes(&paths.leaf_key, key.serialize_pem().as_bytes())?;
             store::save_bytes(&paths.leaf_cert, cert.der())?;
@@ -406,6 +425,57 @@ mod tests {
             )
             .expect("a recovered leaf must chain to the authority advertised to the phone");
         assert_eq!(load_identity(dir.path(), &names).unwrap().ca_fingerprint, recovered.ca_fingerprint);
+    }
+
+    fn verifies(identity_ca: &[u8], dir: &Path) -> bool {
+        verify_chain(identity_ca, &std::fs::read(dir.join("server.der")).unwrap(), &["localhost".to_string()]).is_ok()
+    }
+
+    #[test]
+    fn issues_leaves_from_the_authority_on_disk_when_metadata_disagrees() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let names = server_names("Studio.local", &[]);
+        load_identity(a.path(), &names).unwrap();
+        let other = load_identity(b.path(), &names).unwrap();
+        for file in ["ca-key.pem", "ca.der"] {
+            std::fs::copy(b.path().join(file), a.path().join(file)).unwrap();
+        }
+        let loaded = load_identity(a.path(), &names).unwrap();
+        assert_eq!(loaded.ca_fingerprint, other.ca_fingerprint);
+        assert!(verifies(&other.ca_der, a.path()));
+        assert_eq!(load_identity(a.path(), &names).unwrap().ca_fingerprint, other.ca_fingerprint);
+    }
+
+    #[test]
+    fn reissues_a_saved_leaf_that_misses_a_requested_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let studio = server_names("Studio.local", &[IpAddr::V4(Ipv4Addr::new(192, 168, 1, 5))]);
+        let office = server_names("Office.local", &[IpAddr::V4(Ipv4Addr::new(192, 168, 1, 5))]);
+        let ca = load_identity(dir.path(), &studio).unwrap().ca_der;
+        let aside = tempfile::tempdir().unwrap();
+        let files = ["server.der", "server-key.pem"];
+        for file in files {
+            std::fs::copy(dir.path().join(file), aside.path().join(file)).unwrap();
+        }
+        load_identity(dir.path(), &office).unwrap();
+        for file in files {
+            std::fs::copy(aside.path().join(file), dir.path().join(file)).unwrap();
+        }
+        load_identity(dir.path(), &office).unwrap();
+        let leaf = std::fs::read(dir.path().join("server.der")).unwrap();
+        assert!(verify_chain(&ca, &leaf, &office).is_ok(), "the saved leaf must cover every requested name");
+    }
+
+    #[test]
+    fn keeps_the_authority_when_metadata_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let names = server_names("Studio.local", &[]);
+        let first = load_identity(dir.path(), &names).unwrap();
+        std::fs::remove_file(dir.path().join("tls.json")).unwrap();
+        let again = load_identity(dir.path(), &names).unwrap();
+        assert_eq!(first.ca_fingerprint, again.ca_fingerprint);
+        assert!(verifies(&first.ca_der, dir.path()));
     }
 
     #[test]
