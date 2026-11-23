@@ -9,6 +9,8 @@
   dropped the connection without an answer. Larger decks saved earlier still
   open and can be exported, and you can trim them on the phone: remove pages
   or buttons until the deck fits, and it saves then.
+- Screen mirroring shows a clear message instead of a technical error when
+  it stops because of a problem on the PC.
 - HTTPS keeps the existing certificate authority if its settings file is
   lost, and issues a matching server certificate after an interrupted update,
   so devices don't have to trust a new certificate.
