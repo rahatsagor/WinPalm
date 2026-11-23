@@ -25,6 +25,10 @@ pub use engine::{InputEngine, Notice};
 
 pub type SessionId = u64;
 
+/// "WPLM", written to `dwExtraInfo` of every event WinPalm sends with
+/// SendInput, so it can tell its own input from the PC's devices.
+pub const EVENT_MARKER: usize = 0x5750_4C4D;
+
 /// `kCGScrollWheelEventScrollPhase` values (`CGScrollPhase`).
 pub mod scroll_phase {
     pub const NONE: u8 = 0;

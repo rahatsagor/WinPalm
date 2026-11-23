@@ -21,8 +21,6 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetWindowThreadProcessId, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
 };
 
-const TAG: usize = 0x57504c4d;
-
 fn integrity(process: HANDLE) -> Option<u32> {
     // The buffer contains a SID pointer, so keep pointer-sized alignment.
     unsafe {
@@ -368,7 +366,9 @@ impl WindowsSink {
 fn keyboard(vk: u16, scan: u16, flags: u32) -> INPUT {
     INPUT {
         r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, wScan: scan, dwFlags: flags, time: 0, dwExtraInfo: TAG } },
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT { wVk: vk, wScan: scan, dwFlags: flags, time: 0, dwExtraInfo: super::EVENT_MARKER },
+        },
     }
 }
 /// Normalized 0–65535 coordinate that Windows maps back to exactly this
@@ -380,7 +380,9 @@ fn absolute(offset: i32, size: i32) -> i32 {
 fn mouse(dx: i32, dy: i32, data: u32, flags: u32) -> INPUT {
     INPUT {
         r#type: INPUT_MOUSE,
-        Anonymous: INPUT_0 { mi: MOUSEINPUT { dx, dy, mouseData: data, dwFlags: flags, time: 0, dwExtraInfo: TAG } },
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT { dx, dy, mouseData: data, dwFlags: flags, time: 0, dwExtraInfo: super::EVENT_MARKER },
+        },
     }
 }
 impl EventSink for WindowsSink {

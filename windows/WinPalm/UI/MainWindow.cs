@@ -440,7 +440,15 @@ internal sealed class MainWindow : Form
       "Allow screen mirroring",
       "Enable the phone's Display tab. Each device also needs its own screen access grant in Devices. The PC and display stay awake during a live view.",
       host.Preferences.DisplayEnabled,
-      value => Action(() => host.SetDisplayEnabled(value)),
+      value =>
+      {
+        if (value && !host.AllowsGrant())
+        {
+          displayToggle?.SetChecked(false);
+          return;
+        }
+        Action(() => host.SetDisplayEnabled(value));
+      },
       IconKind.Connect,
       BadgeTone.Accent);
     displayCard.AddRow(displayToggle, dividerAbove: false);
@@ -620,12 +628,20 @@ internal sealed class MainWindow : Form
           null,
           disconnectBtn), dividerAbove: i > 0);
         if (!session.GetProperty("remembered").GetBoolean())
-          activeCard.AddRow(new SettingToggleRow(
+        {
+          SettingToggleRow? sessionToggle = null;
+          sessionToggle = new SettingToggleRow(
             "Allow screen mirroring",
             "Screen access for this temporary connection only.",
             session.GetProperty("displayAllowed").GetBoolean(),
-            allowed => Action(() => { CoreBridge.Call(new { op = "sessionDisplayAllowed", id = sessionId, allowed }); host.RefreshSoon(); }),
-            IconKind.Shield, BadgeTone.Neutral));
+            allowed =>
+            {
+              if (allowed && !host.AllowsGrant()) { sessionToggle?.SetChecked(false); return; }
+              Action(() => { CoreBridge.Call(new { op = "sessionDisplayAllowed", id = sessionId, allowed }); host.RefreshSoon(); });
+            },
+            IconKind.Shield, BadgeTone.Neutral);
+          activeCard.AddRow(sessionToggle);
+        }
       }
     }
     page.AddBlock(activeCard);
@@ -698,12 +714,18 @@ internal sealed class MainWindow : Form
           null,
           renameBtn,
           removeBtn), dividerAbove: i > 0);
-        trustedCard.AddRow(new SettingToggleRow(
+        SettingToggleRow? deviceToggle = null;
+        deviceToggle = new SettingToggleRow(
           "Allow screen mirroring",
           $"Let {name} view one monitor when screen mirroring is enabled in General.",
           device.GetProperty("displayAllowed").GetBoolean(),
-          allowed => Action(() => { CoreBridge.Call(new { op = "displayAllowed", deviceId = id, allowed }); host.RefreshSoon(); }),
-          IconKind.Shield, BadgeTone.Neutral));
+          allowed =>
+          {
+            if (allowed && !host.AllowsGrant()) { deviceToggle?.SetChecked(false); return; }
+            Action(() => { CoreBridge.Call(new { op = "displayAllowed", deviceId = id, allowed }); host.RefreshSoon(); });
+          },
+          IconKind.Shield, BadgeTone.Neutral);
+        trustedCard.AddRow(deviceToggle);
       }
     }
     page.AddBlock(trustedCard, 0);
@@ -802,7 +824,7 @@ internal sealed class MainWindow : Form
       host.Preferences.AllowShell,
       value =>
       {
-        if (value && !ShowModal(() => PalmDialog.Confirm(this, "Allow PowerShell commands?", "Paired devices will be able to trigger PowerShell commands with your Windows user permissions. Commands can read, change, and delete your files. Only pair devices you trust.", "Allow PowerShell", destructive: true)))
+        if (value && (!host.AllowsGrant() || !ShowModal(() => PalmDialog.Confirm(this, "Allow PowerShell commands?", "Paired devices will be able to trigger PowerShell commands with your Windows user permissions. Commands can read, change, and delete your files. Only pair devices you trust.", "Allow PowerShell", destructive: true, allowConfirm: host.AllowsGrant))))
         {
           shellToggle?.SetChecked(false);
           return;

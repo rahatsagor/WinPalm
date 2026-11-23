@@ -125,6 +125,9 @@ fn dispatch(request: Value) -> Result<Value, String> {
         });
         return Ok(Value::Null);
     }
+    if op == "inputEventMarker" {
+        return Ok(json!(crate::input::EVENT_MARKER));
+    }
     // Never hold this lock across a host operation: callbacks may reenter.
     let host = HOST.lock().map_err(|_| "Host lock failed")?.clone().ok_or("Host has not been created")?;
     let text = |key: &str| request[key].as_str().unwrap_or_default().to_string();
@@ -306,5 +309,16 @@ mod tests {
             assert_eq!(response["ok"], false);
             unsafe { winpalm_free(out) };
         }
+    }
+
+    #[test]
+    fn input_event_marker_is_exported() {
+        let request = CString::new(r#"{"op":"inputEventMarker"}"#).unwrap();
+        let out = unsafe { winpalm_call(request.as_ptr()) };
+        let response: Value = unsafe { serde_json::from_slice(CStr::from_ptr(out).to_bytes()).unwrap() };
+        unsafe { winpalm_free(out) };
+        assert_eq!(response["ok"], true);
+        assert_eq!(response["value"], 0x5750_4C4D);
+        assert_eq!(crate::input::EVENT_MARKER, 0x5750_4C4D);
     }
 }

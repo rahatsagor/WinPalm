@@ -61,7 +61,7 @@ internal static class Win32
   {
     if (IsIconic(window)) ShowWindowAsync(window, 9);
     if (SetForegroundWindow(window)) return true;
-    Input[] nudge = [new() { Type = 0 }];
+    Input[] nudge = [new() { Type = 0, Data = new() { Mouse = new() { Extra = (nuint)InputOrigin.Marker } } }];
     SendInput(1, nudge, Marshal.SizeOf<Input>());
     return SetForegroundWindow(window);
   }
@@ -86,7 +86,7 @@ internal static class Win32
   }
   internal static bool Key(ushort key)
   {
-    Input[] keys = [new() { Type = 1, Data = new() { Keyboard = new() { Key = key } } }, new() { Type = 1, Data = new() { Keyboard = new() { Key = key, Flags = 2 } } }];
+    Input[] keys = [new() { Type = 1, Data = new() { Keyboard = new() { Key = key, Extra = (nuint)InputOrigin.Marker } } }, new() { Type = 1, Data = new() { Keyboard = new() { Key = key, Flags = 2, Extra = (nuint)InputOrigin.Marker } } }];
     return SendInput(2, keys, Marshal.SizeOf<Input>()) == 2;
   }
   [DllImport("user32.dll")] internal static extern bool RegisterHotKey(nint hwnd, int id, uint modifiers, uint key);

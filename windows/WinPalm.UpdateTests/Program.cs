@@ -101,11 +101,35 @@ sealed class Tests
       Sync("UpdateInstaller RunStartup skips modal dialog during --complete-update", CompleteUpdateStartupNeverShowsBlockingModal);
       Sync("UpdateInstaller rolls back when --complete-update exits without success", CompleteUpdateFailureRollsBackAndRestartsPrevious);
       Sync("LinkPolicy gates file, terminal, file-server and VNC links behind PowerShell permission", LinkPolicyGatesShellSchemes);
+      Sync("input origin recognizes only WinPalm's event marker", InputOriginMarker);
+      Sync("current input origin follows the message extra info", InputOriginCurrent);
       Sync("ClampOverlayOrigin keeps stacked approval prompts inside small screens", OverlayOriginClampsInsideWorkingArea);
     }
     finally { try { Directory.Delete(root, true); } catch { } }
     Console.WriteLine($"{passed} passed, {failed} failed");
     if (failed != 0) Environment.ExitCode = 1;
+  }
+
+  private void InputOriginMarker()
+  {
+    Equal(0x5750_4C4DL, InputOrigin.Marker);
+    True(InputOrigin.IsFromWinPalm((nint)0x5750_4C4D));
+    False(InputOrigin.IsFromWinPalm(0));
+    // Windows marks touch and pen input with a signature of its own.
+    False(InputOrigin.IsFromWinPalm(unchecked((nint)0xFF515700)));
+  }
+
+  private void InputOriginCurrent()
+  {
+    var original = InputOrigin.CurrentExtraInfo;
+    try
+    {
+      InputOrigin.CurrentExtraInfo = () => (nint)InputOrigin.Marker;
+      True(InputOrigin.CurrentIsFromWinPalm);
+      InputOrigin.CurrentExtraInfo = () => 0;
+      False(InputOrigin.CurrentIsFromWinPalm);
+    }
+    finally { InputOrigin.CurrentExtraInfo = original; }
   }
 
   private void OverlappingPauses()

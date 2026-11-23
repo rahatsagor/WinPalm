@@ -25,6 +25,8 @@ internal static class SelfTest
       CoreBridge.Call(new { op = "displaySelfTest" });
       checks.Add("synthetic Windows H.264 encoding and picture headers (no desktop capture)");
       CoreBridge.Call(new { op = "layout", layout = KeyboardLayouts.Read() }); KeyboardLayouts.UpdateTiming(); checks.Add("Windows layout and input timing");
+      if (CoreBridge.Call(new { op = "inputEventMarker" }).GetInt64() != InputOrigin.Marker) throw new InvalidOperationException("Input event marker differs from the native core");
+      checks.Add("input event marker matches the native core");
       if (System.Runtime.InteropServices.Marshal.SizeOf<Win32.Input>() != 40) throw new InvalidOperationException("Unexpected Win32 INPUT ABI size");
       VerifyDesktopUi(); checks.Add("desktop UI layout, stepper and badge wrapping");
       VerifyPageScrolling(); checks.Add("desktop page scrolling after navigation, resize and tray reopen");

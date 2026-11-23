@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Security
+
+- A paired device can no longer approve its own access. Pairing and
+  screen-mirroring prompts, and the settings that turn on screen mirroring or
+  PowerShell commands, ignore clicks and keys WinPalm sends for a phone.
+  Approve them with the PC's own mouse, touchpad or keyboard.
+
 ### Windows app
 
 - Saving or importing a deck that is too large to send between the phone and

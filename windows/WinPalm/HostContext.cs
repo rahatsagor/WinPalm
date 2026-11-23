@@ -223,6 +223,16 @@ internal sealed class HostContext : ApplicationContext
     catch (Exception error) { Diagnostics.Record(error); }
     finally { busy = false; }
   }
+  /// Whether the click or key being handled may turn something on. Input
+  /// WinPalm generates for a phone must not be able to approve that phone.
+  /// Call it first in the handler, before any dialog: the extra info only
+  /// describes the message being handled.
+  internal bool AllowsGrant()
+  {
+    if (!InputOrigin.CurrentIsFromWinPalm) return true;
+    System.Media.SystemSounds.Beep.Play();
+    return false;
+  }
   private void OnEvent(JsonElement value)
   {
     if (quitting) return;
@@ -237,7 +247,7 @@ internal sealed class HostContext : ApplicationContext
         var request = value.GetProperty("request"); var id = request.GetProperty("id").GetUInt64();
         if (AutomaticallyPaused) { CoreBridge.TryCall(new { op = "approve", id, allow = false }); break; }
         if (approvals.ContainsKey(id)) break;
-        var approval = new ApprovalWindow(request, approvals.Count); approvals[id] = approval; approval.Show();
+        var approval = new ApprovalWindow(request, approvals.Count, mayGrant: AllowsGrant); approvals[id] = approval; approval.Show();
         tray?.ShowBalloonTip(8000, "WinPalm pairing request", "A nearby device is asking to control this PC. Review its name and address in WinPalm.", ToolTipIcon.Info); break;
       case "approvalEnded":
         if (approvals.Remove(value.GetProperty("id").GetUInt64(), out var ended)) { ended.End(); ended.Dispose(); }
@@ -270,7 +280,7 @@ internal sealed class HostContext : ApplicationContext
       var id = request.GetProperty("id").GetUInt64();
       if (AutomaticallyPaused) { CoreBridge.TryCall(new { op = "displayApprove", id, allow = false }); continue; }
       if (displayApprovals.ContainsKey(id)) continue;
-      var approval = new ApprovalWindow(request, approvals.Count + displayApprovals.Count, screenRequest: true, response: RespondDisplayApproval);
+      var approval = new ApprovalWindow(request, approvals.Count + displayApprovals.Count, screenRequest: true, response: RespondDisplayApproval, mayGrant: AllowsGrant);
       displayApprovals[id] = approval;
       approval.Show();
       tray?.ShowBalloonTip(8000, "WinPalm screen mirroring request", "A connected device is asking to view your screen. Review its name and address in WinPalm.", ToolTipIcon.Info);

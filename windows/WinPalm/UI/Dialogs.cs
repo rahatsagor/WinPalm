@@ -3,7 +3,7 @@ namespace WinPalm.UI;
 /// Custom dark Windows 11 modal dialogs matching WinPalm's surface and typography system.
 internal static class PalmDialog
 {
-  internal static bool Confirm(IWin32Window? owner, string title, string message, string confirmLabel = "Confirm", bool destructive = false)
+  internal static bool Confirm(IWin32Window? owner, string title, string message, string confirmLabel = "Confirm", bool destructive = false, Func<bool>? allowConfirm = null)
   {
     using var dialog = CreateShell(title, 460);
     var pad = Theme.Px(22);
@@ -22,7 +22,7 @@ internal static class PalmDialog
     dialog.Controls.Add(header);
 
     var cancel = new PalmButton("Cancel", () => dialog.DialogResult = DialogResult.Cancel, ButtonTone.Secondary) { BackColor = Theme.Canvas };
-    var confirm = new PalmButton(confirmLabel, () => dialog.DialogResult = DialogResult.OK, destructive ? ButtonTone.Danger : ButtonTone.Primary) { BackColor = Theme.Canvas };
+    var confirm = new PalmButton(confirmLabel, () => { if (allowConfirm is null || allowConfirm()) dialog.DialogResult = DialogResult.OK; }, destructive ? ButtonTone.Danger : ButtonTone.Primary) { BackColor = Theme.Canvas };
     cancel.PerformAutoSize();
     confirm.PerformAutoSize();
 
