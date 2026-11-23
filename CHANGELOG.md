@@ -11,6 +11,8 @@
   finish sending its audio.
 - Voice typing filters microphone audio before converting it for the PC,
   so high-pitched sounds no longer fold into distortion the recognizer hears.
+- App icons are kept after a reconnect instead of downloading again each time
+  the phone reconnects to the PC.
 
 ## [1.0.0] - 2026-11-20
 

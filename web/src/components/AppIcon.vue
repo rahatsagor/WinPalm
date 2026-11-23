@@ -1,11 +1,73 @@
 <script setup lang="ts">
 import { AppWindow, Calculator, FileText, FolderOpen, Globe, Settings, SquareTerminal } from '@lucide/vue'
-import { computed, ref, watch } from 'vue'
-import { iconUrl, state } from '@/lib/connection'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { state } from '@/lib/connection'
+import { appIcon, loadAppIcon } from '@/lib/icons'
 
 const props = withDefaults(defineProps<{ id: string; size?: number }>(), { size: 48 })
 const failed = ref(false)
-watch(() => [props.id, props.size, state.sessionKey, state.apps], () => (failed.value = false))
+const src = ref<string>()
+const placeholder = ref<HTMLElement>()
+type Wanted = { id: string; size: number; key: string }
+const waiting = ref<Wanted | null>(null)
+let observer: IntersectionObserver | undefined
+
+function stopObserving() {
+  observer?.disconnect()
+  observer = undefined
+}
+
+function load({ id, size, key }: Wanted) {
+  const current = () => props.id === id && props.size === size && state.sessionKey === key
+  loadAppIcon(id, size).then(
+    (url) => {
+      if (current()) src.value = url
+    },
+    () => {
+      if (current()) failed.value = true
+    },
+  )
+}
+
+// A failed icon is tried again when the app list changes. Icons are only
+// requested near the viewport, so a long Start menu doesn't extract them all.
+watch(
+  () => [props.id, props.size, state.sessionKey, state.apps] as const,
+  ([id, size, key]) => {
+    stopObserving()
+    failed.value = false
+    src.value = undefined
+    waiting.value = null
+    if (!id || !key) return
+    src.value = appIcon(id, size)
+    if (src.value) return
+    const wanted = { id, size, key }
+    if (typeof IntersectionObserver === 'undefined') load(wanted)
+    else waiting.value = wanted
+  },
+  { immediate: true },
+)
+
+watch(
+  [placeholder, waiting],
+  ([element, wanted]) => {
+    stopObserving()
+    if (!element || !wanted) return
+    observer = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((entry) => entry.isIntersecting)) return
+        stopObserving()
+        waiting.value = null
+        load(wanted)
+      },
+      { rootMargin: '256px' },
+    )
+    observer.observe(element)
+  },
+  { flush: 'post' },
+)
+
+onBeforeUnmount(stopObserving)
 
 // Useful even when an app has no Windows icon, is on a disconnected drive,
 // or is one of Windows' protocol-only built-ins.
@@ -25,8 +87,8 @@ const fallback = computed(() => builtins[props.id as keyof typeof builtins] ?? {
 
 <template>
   <img
-    v-if="!failed && id && state.sessionKey"
-    :src="iconUrl(id, size)"
+    v-if="!failed && src"
+    :src="src"
     :width="size"
     :height="size"
     alt=""
@@ -36,6 +98,7 @@ const fallback = computed(() => builtins[props.id as keyof typeof builtins] ?? {
     class="pointer-events-none object-contain select-none"
     @error="failed = true"
   />
+  <span v-else-if="!failed && id && state.sessionKey" ref="placeholder" class="shrink-0" :style="{ width: `${size}px`, height: `${size}px` }" />
   <span v-else class="grid shrink-0 place-items-center rounded-[22%]" :style="{ width: `${size}px`, height: `${size}px`, color: fallback.color, background: `color-mix(in srgb, ${fallback.color} 16%, var(--surface-2))` }">
     <component :is="fallback.icon" :size="size * 0.6" :stroke-width="1.65" />
   </span>
