@@ -109,6 +109,10 @@ sealed class Tests
       Sync("speech language never substitutes another language for a named locale", SpeechLanguageForeign);
       Sync("speech language without a locale falls back to the Windows or first language", SpeechLanguageDefault);
       Sync("unavailable speech language names the language and the phone keyboard", SpeechLanguageMessage);
+      Sync("notification-area launch is not settled before two seconds", WindowlessNotSettledEarly);
+      Sync("a launch with a window is never treated as windowless", WindowlessWithWindow);
+      Sync("notification-area launch settles after two seconds while running", WindowlessSettles);
+      Sync("a launch that is not running never settles", WindowlessNotRunning);
       Sync("ClampOverlayOrigin keeps stacked approval prompts inside small screens", OverlayOriginClampsInsideWorkingArea);
     }
     finally { try { Directory.Delete(root, true); } catch { } }
@@ -401,6 +405,31 @@ sealed class Tests
     var watch = System.Diagnostics.Stopwatch.StartNew();
     False(ActivationWait.Run(() => false, () => false, TimeSpan.FromMilliseconds(30)));
     True(watch.Elapsed < TimeSpan.FromSeconds(1));
+  }
+
+  private void WindowlessNotSettledEarly()
+  {
+    var asked = false;
+    False(ActivationWait.WindowlessLaunchSettled(TimeSpan.FromMilliseconds(1999), false, () => { asked = true; return true; }));
+    False(asked);
+  }
+
+  private void WindowlessWithWindow()
+  {
+    var asked = false;
+    False(ActivationWait.WindowlessLaunchSettled(TimeSpan.FromSeconds(10), true, () => { asked = true; return true; }));
+    False(asked);
+  }
+
+  private void WindowlessSettles()
+  {
+    True(ActivationWait.WindowlessLaunchSettled(ActivationWait.WindowlessSettle, false, () => true));
+    True(ActivationWait.WindowlessLaunchSettled(TimeSpan.FromSeconds(4), false, () => true));
+  }
+
+  private void WindowlessNotRunning()
+  {
+    False(ActivationWait.WindowlessLaunchSettled(TimeSpan.FromSeconds(4), false, () => false));
   }
 
   private void ActivationCancellation()

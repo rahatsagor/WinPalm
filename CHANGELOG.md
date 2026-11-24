@@ -36,6 +36,9 @@
   when WinPalm stops, instead of reporting a lost connection.
 - Starting voice typing no longer stalls the phone's other audio and input
   while Windows loads its recognizer.
+- Opening an app that only runs in the notification area from the phone
+  finishes after about two seconds instead of waiting and then reporting that
+  it couldn't finish.
 
 
 ### Phone client

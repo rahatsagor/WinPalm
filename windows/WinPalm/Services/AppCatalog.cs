@@ -232,21 +232,65 @@ internal sealed class AppCatalog(StaWorker worker, Func<IReadOnlyList<string>> f
       else Process.Start(new ProcessStartInfo(entry.Launch) { UseShellExecute = true });
       // Packaged launchers may return before they create any window.
       Win32.AllowSetForegroundWindow(-1);
-      Invalidate(); return WaitForActivation(entry, cancelled);
+      Invalidate(); return WaitForActivation(entry, cancelled, launched: true);
     }
     catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException) { Diagnostics.Record(error); return false; }
   }
-  private bool WaitForActivation(Entry entry, Func<bool> cancelled) => ActivationWait.Run(() =>
+  private bool WaitForActivation(Entry entry, Func<bool> cancelled, bool launched = false)
   {
-    var matches = Windows().Where(window => Matches(window, entry)).ToArray();
-    var foreground = Win32.GetForegroundWindow();
-    if (matches.Any(window => window.Handle == foreground)) return true;
-    var window = matches.FirstOrDefault();
-    if (window.Handle == 0 || cancelled()) return false;
-    Win32.Activate(window.Handle);
-    // SetForegroundWindow can return before activation has completed.
-    return Win32.GetForegroundWindow() == window.Handle;
-  }, cancelled);
+    var sinceLaunch = Stopwatch.StartNew();
+    var checkedAt = TimeSpan.MinValue;
+    var running = false;
+    // Looking for the process is not free, so repeat it at most every 250 ms.
+    bool Running()
+    {
+      if (sinceLaunch.Elapsed - checkedAt >= TimeSpan.FromMilliseconds(250))
+      {
+        checkedAt = sinceLaunch.Elapsed;
+        running = IsRunning(entry);
+      }
+      return running;
+    }
+    return ActivationWait.Run(() =>
+    {
+      var matches = Windows().Where(window => Matches(window, entry)).ToArray();
+      var foreground = Win32.GetForegroundWindow();
+      if (matches.Any(window => window.Handle == foreground)) return true;
+      var window = matches.FirstOrDefault();
+      if (window.Handle == 0)
+        return launched && ActivationWait.WindowlessLaunchSettled(sinceLaunch.Elapsed, false, Running);
+      if (cancelled()) return false;
+      Win32.Activate(window.Handle);
+      // SetForegroundWindow can return before activation has completed.
+      return Win32.GetForegroundWindow() == window.Handle;
+    }, cancelled);
+  }
+  /// Whether a process of this app is alive. Apps known only by their package
+  /// identity can't be found without a window, so they keep waiting for one.
+  private static bool IsRunning(Entry entry)
+  {
+    if (string.IsNullOrEmpty(entry.Executable)) return false;
+    Process[] candidates;
+    try { candidates = Process.GetProcessesByName(Path.GetFileNameWithoutExtension(entry.Executable)); }
+    catch (InvalidOperationException) { return false; }
+    try
+    {
+      foreach (var candidate in candidates)
+      {
+        var handle = OpenProcess(0x1000 | 0x100000, false, (uint)candidate.Id); // PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE
+        if (handle == 0) continue;
+        try
+        {
+          if (WaitForSingleObject(handle, 0) == 0) continue;
+          var path = new StringBuilder(4096); var length = (uint)path.Capacity;
+          if (QueryFullProcessImageNameW(handle, 0, path, ref length) && Same(path.ToString(), entry.Executable)) return true;
+        }
+        finally { CloseHandle(handle); }
+      }
+      return false;
+    }
+    finally { foreach (var candidate in candidates) candidate.Dispose(); }
+  }
   internal string? Icon(string id, int size)
   {
     Refresh(); Entry? entry; lock (gate) entries.TryGetValue(id, out entry);
