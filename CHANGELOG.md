@@ -30,6 +30,9 @@
   so devices don't have to trust a new certificate.
 - Resetting the deck in Settings shows an error if it can't be saved,
   instead of appearing to succeed.
+- Starting screen mirroring right after refreshing the display list no
+  longer fails with a message to refresh the list.
+
 
 ### Phone client
 
