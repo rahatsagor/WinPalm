@@ -32,6 +32,8 @@
   instead of appearing to succeed.
 - Starting screen mirroring right after refreshing the display list no
   longer fails with a message to refresh the list.
+- A phone waiting for you to approve it now says the PC stopped sharing
+  when WinPalm stops, instead of reporting a lost connection.
 
 
 ### Phone client
