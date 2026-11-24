@@ -796,7 +796,7 @@ internal sealed class MainWindow : Form
     {
       using var dialog = new OpenFileDialog { Filter = "WinPalm deck (*.json)|*.json" };
       if (ShowModal(() => dialog.ShowDialog(this)) != DialogResult.OK) return;
-      if (new FileInfo(dialog.FileName).Length > 1_048_576) throw new InvalidOperationException("That deck file is too large.");
+      if (new FileInfo(dialog.FileName).Length > 1_048_576) throw new InvalidOperationException("That file is too large for a WinPalm deck. Deck files must be 1 MB or smaller.");
       using var document = JsonDocument.Parse(File.ReadAllText(dialog.FileName));
       if (ShowModal(() => PalmDialog.Confirm(this, "Replace shared Deck?", "Importing this file replaces the current Deck pages across every paired phone.", "Import deck")))
       {
