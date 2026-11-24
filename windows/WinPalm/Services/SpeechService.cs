@@ -6,10 +6,11 @@ namespace WinPalm.Services;
 
 internal sealed class SpeechService : IDisposable
 {
-  private sealed class Session(SpeechRecognitionEngine engine, PcmAudioStream stream, uint? requestId)
+  private sealed class Session(PcmAudioStream stream, uint? requestId)
   {
     internal readonly uint? RequestId = requestId;
-    internal readonly SpeechRecognitionEngine Engine = engine;
+    /// Set once the recognizer is ready. Guarded by <c>lock (session)</c>.
+    internal SpeechRecognitionEngine? Engine;
     internal readonly PcmAudioStream Stream = stream;
     internal volatile bool Cancelled;
     internal volatile bool Stopping;
@@ -20,7 +21,22 @@ internal sealed class SpeechService : IDisposable
   private readonly ConcurrentDictionary<ulong, Session> sessions = new();
   // Include recognizers still delivering a stopped recording's last phrase.
   private readonly ConcurrentDictionary<Session, ulong> liveRecognizers = new();
+  // Loading a recognizer takes a while, so recognizers start one at a time on
+  // their own thread and never hold up the core's voice lock or audio.
+  private readonly BlockingCollection<Action> startQueue = new();
   internal static string? LastStartupProblem { get; private set; }
+  internal SpeechService()
+  {
+    new Thread(RunStarts) { IsBackground = true, Name = "WinPalm speech start" }.Start();
+  }
+  private void RunStarts()
+  {
+    foreach (var work in startQueue.GetConsumingEnumerable())
+    {
+      try { work(); }
+      catch (Exception error) { Diagnostics.Record(error); }
+    }
+  }
   internal static string InstalledLanguages
   {
     get
@@ -49,25 +65,37 @@ internal sealed class SpeechService : IDisposable
     }
     foreach (var pair in liveRecognizers.Where(pair => pair.Value == id && !ReferenceEquals(pair.Key, finishing))) Cancel(id, pair.Key);
     if (liveRecognizers.Count >= 4) return Fail("All speech sessions are busy. Stop dictation on another device and try again.");
+    var session = new Session(new PcmAudioStream(), requestId);
+    liveRecognizers[session] = id;
+    sessions[id] = session;
+    try { startQueue.Add(() => StartEngine(id, session, locale)); }
+    catch (InvalidOperationException)
+    {
+      sessions.TryRemove(new(id, session)); Cleanup(session);
+      return Fail("Speech recognition is shutting down. Try again once WinPalm has restarted.");
+    }
+    return true;
+  }
+  private void StartEngine(ulong id, Session session, string? locale)
+  {
+    if (session.Cancelled) return;
     var stage = "find a compatible offline speech language";
-    Session? created = null;
+    SpeechRecognitionEngine? engine = null;
+    var published = false;
     try
     {
       var recognizers = SpeechRecognitionEngine.InstalledRecognizers();
-      if (recognizers.Count == 0) return Fail("No compatible offline Windows recognizer is installed. Open WinPalm → General → Windows speech settings and install an offline speech language.");
+      if (recognizers.Count == 0) { FailStart(id, session, "No compatible offline Windows recognizer is installed. Open WinPalm → General → Windows speech settings and install an offline speech language."); return; }
       var culture = SpeechLanguage.Match([.. recognizers.Select(r => r.Culture)], locale);
       var recognizer = culture is null ? null : recognizers.FirstOrDefault(r => r.Culture.Equals(culture));
-      if (recognizer is null) return Fail(SpeechLanguage.Unavailable(locale!));
+      if (recognizer is null) { FailStart(id, session, SpeechLanguage.Unavailable(locale!)); return; }
       stage = $"open the {recognizer.Culture.DisplayName} recognizer";
-      var engine = new SpeechRecognitionEngine(recognizer);
-      var stream = new PcmAudioStream(); var session = new Session(engine, stream, requestId);
-      created = session; liveRecognizers[session] = id;
-      sessions[id] = session;
+      engine = new SpeechRecognitionEngine(recognizer);
       bool Current() => !session.Cancelled && sessions.TryGetValue(id, out var current) && ReferenceEquals(current, session);
       stage = $"load the {recognizer.Culture.DisplayName} dictation language";
       engine.LoadGrammar(new DictationGrammar());
       stage = "open the phone's audio stream";
-      engine.SetInputToAudioStream(stream, new SpeechAudioFormatInfo(16000, AudioBitsPerSample.Sixteen, AudioChannel.Mono));
+      engine.SetInputToAudioStream(session.Stream, new SpeechAudioFormatInfo(16000, AudioBitsPerSample.Sixteen, AudioChannel.Mono));
       engine.EndSilenceTimeout = TimeSpan.FromMilliseconds(900);
       engine.EndSilenceTimeoutAmbiguous = TimeSpan.FromMilliseconds(1200);
       engine.SpeechHypothesized += (_, e) => { if (Current()) Update(id, session.RequestId, "listening", e.Result.Text, false); };
@@ -79,25 +107,51 @@ internal sealed class SpeechService : IDisposable
         _ = Task.Run(() => Cleanup(session));
       };
       stage = "start the Windows recognizer";
-      engine.RecognizeAsync(RecognizeMode.Multiple);
+      lock (session)
+      {
+        // Cancelled while loading. A stopped but not cancelled session still
+        // starts, so the audio it buffered is recognized.
+        if (session.Cancelled || Volatile.Read(ref session.Disposed) != 0) return;
+        session.Engine = engine;
+        published = true;
+        engine.RecognizeAsync(RecognizeMode.Multiple);
+      }
       // Events may race a cancellation, but the generation check above
       // prevents a previous dictation reaching the next one.
       _ = Task.Run(() => { if (Current()) Update(id, session.RequestId, "listening", null, false); });
-      return true;
     }
     catch (Exception error) when (Expected(error))
     {
-      Diagnostics.Record(error); if (created is not null) Cancel(id, created);
-      return Fail($"Windows could not {stage}. {Code(error)} Open WinPalm → General to check speech setup and installed offline languages.");
+      Diagnostics.Record(error);
+      FailStart(id, session, $"Windows could not {stage}. {Code(error)} Open WinPalm → General to check speech setup and installed offline languages.");
     }
+    catch (Exception error)
+    {
+      Diagnostics.Record(error);
+      FailStart(id, session, "Windows speech recognition could not start. Open WinPalm → General to check speech setup and installed offline languages.");
+    }
+    finally
+    {
+      if (!published) engine?.Dispose();
+    }
+  }
+  /// The start already returned success, so a failure reaches the phone as an update.
+  private void FailStart(ulong id, Session session, string message)
+  {
+    LastStartupProblem = message;
+    if (session.Cancelled) return;
+    sessions.TryRemove(new(id, session));
+    Cleanup(session);
+    Update(id, session.RequestId, "unavailable", null, false, message);
   }
   private static bool Expected(Exception error) => error is InvalidOperationException or ArgumentException or NotSupportedException or System.Runtime.InteropServices.ExternalException or TypeInitializationException or DllNotFoundException or IOException;
   private static string Code(Exception error) => $"Error 0x{error.HResult:X8}.";
   private static bool Fail(string message)
   {
     LastStartupProblem = message;
-    // Return the specific cause through the start result. A synchronous
-    // callback here would reenter the core while its voice lock is held.
+    // Only refusals before a recognizer is queued use the start result; a
+    // synchronous callback here would reenter the core while its voice lock is
+    // held. Later failures arrive as updates.
     return false;
   }
   internal static string CheckSetup()
@@ -154,15 +208,35 @@ internal sealed class SpeechService : IDisposable
     if (session.Cancelled || Volatile.Read(ref session.Disposed) != 0) return;
     session.Cancelled = session.Stopping = true;
     sessions.TryRemove(new(id, session)); session.Stream.Complete();
-    _ = Task.Run(async () => { try { session.Engine.RecognizeAsyncCancel(); } catch (InvalidOperationException) { } finally { await Task.Delay(250); Cleanup(session); } });
+    _ = Task.Run(async () =>
+    {
+      try
+      {
+        SpeechRecognitionEngine? engine;
+        lock (session) engine = session.Engine;
+        engine?.RecognizeAsyncCancel();
+      }
+      catch (InvalidOperationException) { }
+      finally { await Task.Delay(250); Cleanup(session); }
+    });
   }
   private void Cleanup(Session session)
   {
-    if (Interlocked.Exchange(ref session.Disposed, 1) != 0) return;
+    SpeechRecognitionEngine? engine;
+    lock (session)
+    {
+      if (session.Disposed != 0) return;
+      session.Disposed = 1;
+      engine = session.Engine;
+    }
     session.Stream.Complete();
-    try { session.Engine.Dispose(); }
+    try { engine?.Dispose(); }
     finally { session.Stream.Dispose(); liveRecognizers.TryRemove(session, out _); }
   }
   private static void Update(ulong id, uint? requestId, string state, string? text, bool final, string? message = null) => CoreBridge.TryCall(new { op = "voiceUpdate", id, update = new { requestId, state, text, isFinal = final, message } });
-  public void Dispose() { foreach (var pair in liveRecognizers) Cancel(pair.Value, pair.Key); }
+  public void Dispose()
+  {
+    foreach (var pair in liveRecognizers) Cancel(pair.Value, pair.Key);
+    startQueue.CompleteAdding();
+  }
 }

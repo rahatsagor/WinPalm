@@ -34,6 +34,8 @@
   longer fails with a message to refresh the list.
 - A phone waiting for you to approve it now says the PC stopped sharing
   when WinPalm stops, instead of reporting a lost connection.
+- Starting voice typing no longer stalls the phone's other audio and input
+  while Windows loads its recognizer.
 
 
 ### Phone client
