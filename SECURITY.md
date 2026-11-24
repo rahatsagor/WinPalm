@@ -22,7 +22,7 @@ the phone keeps its token. Restore access or the matching app version, then
 quit and reopen WinPalm. Devices shows the problem and offers an intentional
 Remove all reset. Back up the data directory before resetting it.
 
-The server validates HTTP hosts, same-origin WebSocket upgrades, request sizes, static paths and deck contents. Windows drive paths and alternate data stream syntax are rejected. A session key protects icon requests. Custom hostnames and loopback reverse-proxy forwarding are owner opt-ins. Do not expose the server to the public internet or enable proxy trust for an untrusted local proxy.
+The server validates HTTP hosts, same-origin WebSocket upgrades, request sizes, static paths and deck contents. Windows drive paths and alternate data stream syntax are rejected. A session key protects icon requests. Custom hostnames and loopback reverse-proxy forwarding are owner opt-ins. WinPalm uses the last value of each forwarded header, the one the proxy adds, so the proxy should set X-Forwarded-For, X-Forwarded-Proto and X-Forwarded-Host itself. Do not expose the server to the public internet or enable proxy trust for an untrusted local proxy.
 
 ## Windows boundary
 

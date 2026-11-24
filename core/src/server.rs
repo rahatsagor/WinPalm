@@ -926,4 +926,44 @@ mod tests {
         .unwrap();
         assert_eq!(websocket_accept(&split_connection, "mac.local:8790").unwrap(), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
     }
+
+    #[test]
+    fn uses_the_last_forwarded_header_lines_the_proxy_added() {
+        let loopback = IpAddr::from([127, 0, 0, 1]);
+        let head = "GET / HTTP/1.1\r\nHost: 127.0.0.1:8790\r\n\
+            X-Forwarded-For: 203.0.113.9\r\nX-Forwarded-Proto: https\r\nX-Forwarded-Host: evil.example\r\n\
+            X-Forwarded-For: 10.8.0.3\r\nX-Forwarded-Proto: http\r\nX-Forwarded-Host: pc.example.com\r\n";
+        let request = parse_head(head.as_bytes()).unwrap();
+        let forwarded = client(&request, loopback, false, true);
+        assert_eq!(forwarded.address, IpAddr::from([10, 8, 0, 3]));
+        assert!(!forwarded.secure);
+        assert_eq!(forwarded.host, Some("pc.example.com"));
+
+        let head = "GET / HTTP/1.1\r\nHost: 127.0.0.1:8790\r\nX-Forwarded-For: 10.8.0.3\r\n\
+            X-Forwarded-Host: pc.example.com\r\nX-Forwarded-Host: evil.example\r\n";
+        let request = parse_head(head.as_bytes()).unwrap();
+        assert_eq!(client(&request, loopback, false, true).host, Some("evil.example"));
+    }
+
+    #[test]
+    fn reads_every_connection_line_and_refuses_repeated_websocket_headers() {
+        let base = "GET /ws HTTP/1.1\r\nHost: pc.local\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n";
+        let split = parse_head(
+            format!("{base}Connection: keep-alive\r\nConnection: Upgrade\r\nOrigin: http://pc.local\r\n").as_bytes(),
+        )
+        .unwrap();
+        assert!(websocket_accept(&split, "pc.local").is_ok());
+
+        let closing =
+            parse_head(b"GET / HTTP/1.1\r\nHost: pc.local\r\nConnection: keep-alive\r\nConnection: close\r\n").unwrap();
+        assert!(!closing.keep_alive());
+
+        for extra in [
+            "Origin: http://pc.local\r\nOrigin: http://evil.example\r\n",
+            "Sec-WebSocket-Key: c2Vjb25kIGtleQ==\r\n",
+            "Sec-WebSocket-Version: 8\r\n",
+        ] {
+            assert!(parse_head(format!("{base}Origin: http://pc.local\r\n{extra}").as_bytes()).is_none(), "{extra:?}");
+        }
+    }
 }
