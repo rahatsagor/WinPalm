@@ -254,25 +254,9 @@ sleeps. No desktop audio or screen recording.
 
 ### Phone settings and devices
 
-Tap the phone’s **Settings** gear to open **Trackpad**, **Gestures**, **Keyboard**,
-**Display** and **Deck**. The connection card shows the PC name, WinPalm version,
-connection status, latency and whether the connection is encrypted. Use
-**Keyboard → Dictation setup** for microphone
-and trusted HTTPS help. **Display** sets viewing quality, controls and preview
-space. **Deck** sets button size on this device.
-
-<p>
-<img src="docs/media/phone-settings-trackpad.webp" width="260" alt="Phone Settings showing the Encrypted badge, five feature tabs and Trackpad preferences" />
-<img src="docs/media/phone-settings-keyboard.webp" width="260" alt="Phone Settings with the Keyboard tab and its layout and typing preferences" />
-</p>
-
-Scroll below the selected feature to name the device, change its appearance,
-manage backups or disconnect. Remembered devices keep a settings backup on
-the PC. Choose **Copy settings from another device** under **Saved setup** to
-bring over individual setting groups and custom keyboards. Deck pages are
-shared by devices paired with the same PC.
-
-On the phone, **Settings → Back up or restore this device** exports your settings and custom keyboards to a JSON file. Review a backup before restoring it. Pairing tokens are excluded, and restoring preserves the current device's name and pairing. Shared Deck files are exported separately from the PC's Deck settings. If the PC cannot save a settings backup, WinPalm retries and offers **Retry saving to the PC** in the phone's Settings.
+Pair multiple phones and tablets with one PC. Each device keeps its own
+preferences, gestures and custom keyboards. All paired devices share the
+shortcut Deck. [Manage device settings and backups →](https://winpalm.rsapplication.com/docs/settings-and-devices/)
 
 For slides, use large arrow keys. For games, make a WASD layout. For movie night, keep playback and volume within reach. For editing and streaming, put your repeated shortcuts on a Deck page. Explore the [guides](https://winpalm.rsapplication.com/guides/) for more ideas.
 
@@ -369,7 +353,7 @@ Builds, dependencies, caches and local reports go to `../winpalm-dev/`. The sour
 
 Future releases follow CmdPalm's routine: update the changelog, run **`bun scripts/bump-version.ts VERSION`**, commit and push, then tag **`vVERSION`**. The release workflow runs native x64/ARM64 checks, builds setup, verifies checksums and publishes the release. See [CONTRIBUTING.md](CONTRIBUTING.md), [the release guide](docs/RELEASING.md) and [the protocol](docs/PROTOCOL.md).
 
-When the launch film changes, regenerate the README animations and poster with **`scripts/readme-media.sh ../winpalm-dev/launch-film/renders/winpalm-launch-settings-2026-11-18.mp4`**. The [film manifest](docs/media/manifest.json) records the master and preview hashes. The [Settings capture manifest](docs/media/settings-manifest.json) records the phone client commit and screenshots. Publish the matching film and posters on the website together.
+When the launch film changes, regenerate the README animations and poster with **`scripts/readme-media.sh ../winpalm-dev/launch-film/renders/winpalm-launch-settings-2026-11-18.mp4`**. The [film manifest](docs/media/manifest.json) records the master and preview hashes. Publish the matching film and posters on the website together.
 
 ## License
 
