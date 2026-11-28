@@ -27,6 +27,9 @@
   again: a deck with many nested sequences that would grow past the import
   limit when indented is exported compact. Deck files smaller than 4 MB
   import, instead of 1 MB, so indented exports from WinPalm or CmdPalm fit.
+- Problems with an imported or saved deck are explained in plain words and
+  name the page and button to fix, instead of showing technical errors. A
+  deck from a newer version of WinPalm says to update WinPalm.
 - Screen mirroring shows a clear message instead of a technical error when
   it stops because of a problem on the PC.
 - HTTPS keeps the existing certificate authority if its settings file is
