@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-11-28
+
+A phone can no longer approve its own access, and you can let paired devices
+approve requests when the PC's own keyboard and mouse aren't at hand. This
+update also explains deck problems in plain words, makes deck exports easy to
+read, and fixes screen mirroring, voice typing and trackpad gestures.
+
 ### Security
 
 - A paired device can no longer approve its own access. Pairing and
