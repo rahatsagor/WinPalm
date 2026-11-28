@@ -253,7 +253,7 @@ fn dispatch(request: Value) -> Result<Value, String> {
             );
             Ok(Value::Null)
         }
-        "deck" => Ok(serde_json::from_str(&host.deck_json()).unwrap_or(Value::Null)),
+        "deckSummary" => Ok(json!(host.deck_summary())),
         "deckFile" => Ok(json!(host.deck_json())),
         "setDeck" => {
             host.set_deck_json(text("json")).map_err(|e| e.to_string())?;

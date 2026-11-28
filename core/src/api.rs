@@ -93,6 +93,13 @@ pub struct ApprovalRequest {
     pub address: String,
 }
 
+/// One deck page as Settings lists it, without its buttons' contents.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DeckPageSummary {
+    pub name: String,
+    pub buttons: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DisplayApprovalRequest {

@@ -755,9 +755,8 @@ internal sealed class MainWindow : Form
   {
     page.AddBlock(new PageHeader("Deck", "Your shortcut button pages are shared across every paired phone. Tap Edit on the phone's Deck tab to customize tiles."));
 
-    var deck = CoreBridge.Call(new { op = "deck" });
-    var pages = deck.GetProperty("pages").EnumerateArray().ToArray();
-    var totalTiles = pages.Sum(p => p.GetProperty("tiles").GetArrayLength());
+    var pages = CoreBridge.Call(new { op = "deckSummary" }).EnumerateArray().ToArray();
+    var totalTiles = pages.Sum(p => p.GetProperty("buttons").GetInt32());
 
     var pagesCard = new SurfaceCard(
       $"{pages.Length} {(pages.Length == 1 ? "Page" : "Pages")} · {totalTiles} {(totalTiles == 1 ? "Button" : "Buttons")}",
@@ -773,7 +772,7 @@ internal sealed class MainWindow : Form
       {
         var item = pages[i];
         var pageName = item.GetProperty("name").GetString() ?? $"Page {i + 1}";
-        var count = item.GetProperty("tiles").GetArrayLength();
+        var count = item.GetProperty("buttons").GetInt32();
         pagesCard.AddRow(new SettingActionRow(
           pageName,
           $"Page {i + 1}",

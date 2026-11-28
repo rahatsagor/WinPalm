@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::api::{
-    ApprovalRequest, ConnectedDevice, HostConfig, HostDelegate, HostError, HostEvent, LinkHost, PairingInfo,
-    VoiceUpdate,
+    ApprovalRequest, ConnectedDevice, DeckPageSummary, HostConfig, HostDelegate, HostError, HostEvent, LinkHost,
+    PairingInfo, VoiceUpdate,
 };
 use crate::auth::{self, Pairing, TrustStore, TrustedDevice};
 use crate::deck::{Deck, MAX_DECK_FILE_BYTES};
@@ -1233,6 +1233,16 @@ impl CoreHost {
         let pretty = serde_json::to_string_pretty(deck).unwrap_or_default();
         // Deeply nested decks grow several times when indented; keep the export importable.
         if pretty.len() < MAX_DECK_FILE_BYTES { pretty } else { serde_json::to_string(deck).unwrap_or_default() }
+    }
+
+    pub fn deck_summary(&self) -> Vec<DeckPageSummary> {
+        let state = self.shared.state();
+        state
+            .deck
+            .pages
+            .iter()
+            .map(|page| DeckPageSummary { name: page.name.clone(), buttons: page.tiles.len() as u32 })
+            .collect()
     }
 
     pub fn set_deck_json(&self, json: String) -> Result<(), HostError> {
