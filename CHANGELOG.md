@@ -23,6 +23,10 @@
   dropped the connection without an answer. Larger decks saved earlier still
   open and can be exported, and you can trim them on the phone: remove pages
   or buttons until the deck fits, and it saves then.
+- Exported decks are indented so they're easy to read, and always import
+  again: a deck with many nested sequences that would grow past the import
+  limit when indented is exported compact. Deck files smaller than 4 MB
+  import, instead of 1 MB, so indented exports from WinPalm or CmdPalm fit.
 - Screen mirroring shows a clear message instead of a technical error when
   it stops because of a problem on the PC.
 - HTTPS keeps the existing certificate authority if its settings file is

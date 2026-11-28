@@ -789,18 +789,22 @@ internal sealed class MainWindow : Form
     {
       using var dialog = new SaveFileDialog { Filter = "WinPalm deck (*.json)|*.json", FileName = "WinPalm-deck.json" };
       if (ShowModal(() => dialog.ShowDialog(this)) == DialogResult.OK)
-        File.WriteAllText(dialog.FileName, CoreBridge.Call(new { op = "deck" }).GetRawText());
+        File.WriteAllText(dialog.FileName, CoreBridge.Call(new { op = "deckFile" }).GetString());
     }), ButtonTone.Secondary, IconKind.Folder, compact: true);
 
     var importBtn = new PalmButton("Import deck…", () => Action(() =>
     {
       using var dialog = new OpenFileDialog { Filter = "WinPalm deck (*.json)|*.json" };
       if (ShowModal(() => dialog.ShowDialog(this)) != DialogResult.OK) return;
-      if (new FileInfo(dialog.FileName).Length > 1_048_576) throw new InvalidOperationException("That file is too large for a WinPalm deck. Deck files must be 1 MB or smaller.");
-      using var document = JsonDocument.Parse(File.ReadAllText(dialog.FileName));
+      var limit = CoreBridge.Call(new { op = "maxDeckFileBytes" }).GetInt64();
+      // Checked before reading, so picking a huge file can't stall the app.
+      if (new FileInfo(dialog.FileName).Length >= limit)
+        throw new InvalidOperationException($"That file is too large for a WinPalm deck. Deck files must be smaller than {limit / 1_048_576} MB.");
+      var json = File.ReadAllText(dialog.FileName);
       if (ShowModal(() => PalmDialog.Confirm(this, "Replace shared Deck?", "Importing this file replaces the current Deck pages across every paired phone.", "Import deck")))
       {
-        CoreBridge.Call(new { op = "setDeck", deck = document.RootElement });
+        try { CoreBridge.Call(new { op = "setDeck", json }); }
+        catch (InvalidOperationException error) { throw new InvalidOperationException($"Couldn’t import the deck: {error.Message}", error); }
         Navigate("Deck");
       }
     }), ButtonTone.Secondary, IconKind.Plus, compact: true);

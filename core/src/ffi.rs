@@ -128,6 +128,9 @@ fn dispatch(request: Value) -> Result<Value, String> {
     if op == "inputEventMarker" {
         return Ok(json!(crate::input::EVENT_MARKER));
     }
+    if op == "maxDeckFileBytes" {
+        return Ok(json!(crate::deck::MAX_DECK_FILE_BYTES));
+    }
     // Never hold this lock across a host operation: callbacks may reenter.
     let host = HOST.lock().map_err(|_| "Host lock failed")?.clone().ok_or("Host has not been created")?;
     let text = |key: &str| request[key].as_str().unwrap_or_default().to_string();
@@ -251,8 +254,9 @@ fn dispatch(request: Value) -> Result<Value, String> {
             Ok(Value::Null)
         }
         "deck" => Ok(serde_json::from_str(&host.deck_json()).unwrap_or(Value::Null)),
+        "deckFile" => Ok(json!(host.deck_json())),
         "setDeck" => {
-            host.set_deck_json(request["deck"].to_string()).map_err(|e| e.to_string())?;
+            host.set_deck_json(text("json")).map_err(|e| e.to_string())?;
             Ok(Value::Null)
         }
         "resetDeck" => {
@@ -264,6 +268,9 @@ fn dispatch(request: Value) -> Result<Value, String> {
     }
 }
 
+/// Room for the largest deck file even when every character is escaped.
+const MAX_REQUEST: usize = 8 * crate::deck::MAX_DECK_FILE_BYTES;
+
 /// # Safety
 /// `request` must point to NUL-terminated UTF-8. The returned allocation must
 /// be freed exactly once with `winpalm_free`, never the desktop allocator.
@@ -274,7 +281,7 @@ pub unsafe extern "C" fn winpalm_call(request: *const c_char) -> *mut c_char {
             return Err("Null request".to_string());
         }
         let bytes = unsafe { CStr::from_ptr(request).to_bytes() };
-        if bytes.len() > 4 * 1024 * 1024 {
+        if bytes.len() > MAX_REQUEST {
             return Err("Host request too large".into());
         }
         let request = serde_json::from_slice(bytes).map_err(|_| "Invalid JSON".to_string())?;
@@ -320,5 +327,14 @@ mod tests {
         assert_eq!(response["ok"], true);
         assert_eq!(response["value"], 0x5750_4C4D);
         assert_eq!(crate::input::EVENT_MARKER, 0x5750_4C4D);
+    }
+
+    #[test]
+    fn deck_file_limit_is_exported() {
+        let request = CString::new(r#"{"op":"maxDeckFileBytes"}"#).unwrap();
+        let out = unsafe { winpalm_call(request.as_ptr()) };
+        let response: Value = unsafe { serde_json::from_slice(CStr::from_ptr(out).to_bytes()).unwrap() };
+        unsafe { winpalm_free(out) };
+        assert_eq!(response["value"], crate::deck::MAX_DECK_FILE_BYTES);
     }
 }
