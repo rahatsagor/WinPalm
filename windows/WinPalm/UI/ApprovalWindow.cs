@@ -12,6 +12,7 @@ internal sealed class ApprovalWindow : Form
   private readonly bool screenRequest;
   private readonly bool remembered;
   private readonly Action<ulong, bool>? response;
+  private readonly Func<bool> allowsGrant;
   private string Prompt => screenRequest ? $"Allow \"{deviceName}\" to view this PC's screen?" : $"Allow \"{deviceName}\" to control this PC?";
   private string Detail => screenRequest
       ? $"{(string.IsNullOrWhiteSpace(model) ? "Device" : model)} at {address}. Only approve a device you recognize. {(remembered ? "This paired device stays allowed until you revoke access in Devices." : "Access lasts for this connection only.")} This request expires after one minute."
@@ -28,10 +29,11 @@ internal sealed class ApprovalWindow : Form
     }
   }
 
-  internal ApprovalWindow(JsonElement request, int stackIndex = 0, bool screenRequest = false, Action<ulong, bool>? response = null)
+  internal ApprovalWindow(JsonElement request, int stackIndex = 0, bool screenRequest = false, Action<ulong, bool>? response = null, Func<bool>? allowsGrant = null)
   {
     this.screenRequest = screenRequest;
     this.response = response;
+    this.allowsGrant = allowsGrant ?? (() => true);
     requestId = request.GetProperty("id").GetUInt64();
     deviceName = request.GetProperty("deviceName").GetString() ?? "New device";
     model = request.TryGetProperty("model", out var m) ? m.GetString() ?? "" : "";
@@ -116,6 +118,7 @@ internal sealed class ApprovalWindow : Form
   private void Answer(bool allow)
   {
     if (answered) return;
+    if (allow && !allowsGrant()) return;
     answered = true;
     if (response is not null) response(requestId, allow);
     else CoreBridge.TryCall(new { op = "approve", id = requestId, allow });

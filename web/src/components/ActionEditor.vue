@@ -36,12 +36,14 @@ function patch(values: Record<string, unknown>) {
 function groups<K extends string>(meta: Record<K, { label: string; group: string; symbol: string }>) {
   const out = new Map<string, { value: K; label: string; symbol: string }[]>()
   for (const [value, m] of Object.entries(meta) as [K, { label: string; group: string; symbol: string }][]) {
+    if (value === 'appExpose') continue
+    if (value === 'findPointer' && !state.features.findPointer) continue
     if (!out.has(m.group)) out.set(m.group, [])
     out.get(m.group)!.push({ value, label: m.label, symbol: m.symbol })
   }
   return out
 }
-const systemGroups = groups(SYSTEM)
+const systemGroups = computed(() => groups(SYSTEM))
 const mediaGroups = groups(Object.fromEntries(Object.entries(MEDIA).filter(([key]) => !key.startsWith('illumination'))) as typeof MEDIA)
 
 const pickingApp = ref(false)
@@ -197,7 +199,7 @@ const kindOf = (step: Action) => ACTION_KINDS.find((k) => k.kind === step.kind)
           class="w-full resize-none rounded-xl border border-line bg-surface-2 p-3 text-[15px] outline-none focus:border-accent"
           @input="patch({ text: ($event.target as HTMLTextAreaElement).value })"
         />
-        <Toggle :model-value="!!model.enter" label="Press Return afterwards" @update:model-value="(enter) => patch({ enter })" />
+        <Toggle :model-value="!!model.enter" label="Press Enter afterwards" @update:model-value="(enter) => patch({ enter })" />
       </div>
 
       <label v-else-if="model.kind === 'url'" class="block">

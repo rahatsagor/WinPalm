@@ -11,11 +11,19 @@ internal sealed class DesktopServices : IDisposable
   private readonly ClipboardService clipboard;
   private readonly SpeechService speech = new();
   internal readonly AppCatalog Apps;
+  internal readonly WindowManagement Windows;
+  private Action? findPointer;
+  internal Action? FindPointer
+  {
+    get => Volatile.Read(ref findPointer);
+    set => Volatile.Write(ref findPointer, value);
+  }
   private Preferences preferences;
   internal DesktopServices(Preferences preferences)
   {
     this.preferences = Clone(preferences); clipboard = new(worker);
     Apps = new(appWorker, () => Volatile.Read(ref this.preferences).AppFolders.ToArray());
+    Windows = new(Apps);
   }
   internal void Update(Preferences updated) => Volatile.Write(ref preferences, Clone(updated));
   private static Preferences Clone(Preferences value) => JsonSerializer.Deserialize<Preferences>(JsonSerializer.Serialize(value, Preferences.Json), Preferences.Json)!;
@@ -50,6 +58,9 @@ internal sealed class DesktopServices : IDisposable
     "appIcon" => Apps.Icon(value.GetProperty("id").GetString()!, value.GetProperty("size").GetInt32()),
     "appAction" => Apps.Action(value.GetProperty("id").GetString()!, value.GetProperty("op").GetString()!,
         () => !CoreBridge.Call(new { op = "actionAllowed", id = value.GetProperty("session").GetUInt64() }).GetBoolean()),
+    "supportsWindowMoves" => true,
+    "windowDisplays" => Windows.Displays(value.TryGetProperty("appId", out var appId) && appId.ValueKind == JsonValueKind.String ? appId.GetString() : null),
+    "moveWindow" => MoveWindow(value),
     "openUrl" => OpenPhoneUrl(value.GetString()!),
     "native" => Native(value.GetString()!),
     "automationCommand" => preferences.Automations.TryGetValue(value.GetString()!, out var command) ? command : null,
@@ -64,6 +75,14 @@ internal sealed class DesktopServices : IDisposable
     "voiceStop" => StopVoice(value),
     _ => null
   };
+  private object MoveWindow(JsonElement value)
+  {
+    var error = Windows.Move(
+      value.GetProperty("session").GetUInt64(),
+      value.GetProperty("appId").GetString()!,
+      value.GetProperty("displayId").GetString()!);
+    return new { ok = error is null, message = error };
+  }
   private object StartVoice(JsonElement value)
   {
     var request = value.GetProperty("requestId");
@@ -108,7 +127,7 @@ internal sealed class DesktopServices : IDisposable
     catch (System.ComponentModel.Win32Exception error) { Diagnostics.Record(error); return false; }
   }
   private static bool MediaCommand(int command) { var window = Win32.GetForegroundWindow(); return window != 0 && !Win32.IsShellWindow(window) && Win32.PostMessageW(window, 0x319, window, command << 16); }
-  private static bool Native(string command)
+  private bool Native(string command)
   {
     // Minimize and close act only on app windows: WM_CLOSE to the desktop
     // opens the Shut Down Windows dialog.
@@ -123,6 +142,10 @@ internal sealed class DesktopServices : IDisposable
       case "Minimize": return window != 0 && Win32.ShowWindowAsync(window, 6);
       case "CloseWindow": return window != 0 && Win32.PostMessageW(window, 0x10, 0, 0);
       case "Screenshot": return Win32.Key(0x2c);
+      case "FindPointer":
+        if (FindPointer is not { } pulse) return false;
+        pulse();
+        return true;
       default: return false;
     }
   }

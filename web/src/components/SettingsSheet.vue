@@ -18,9 +18,8 @@ import {
 } from '@lucide/vue'
 import { computed, nextTick, ref, useId } from 'vue'
 import { appNames } from '@/lib/apps'
-import { describe } from '@/lib/actions'
+import { actionProblem, describe } from '@/lib/actions'
 import { disconnect, labels, notify, state } from '@/lib/connection'
-import { actionProblem, clone } from '@/lib/deck'
 import { deviceModel } from '@/lib/device'
 import { canFullscreen, display, install, installHint, toggleFullscreen } from '@/lib/display'
 import { hapticsSupported, switchOnly } from '@/lib/haptics'
@@ -28,23 +27,32 @@ import type { Action } from '@/lib/protocol'
 import { lazy } from '@/lib/reload'
 import { DECK_SIZE, resetSettings, settings, type GestureMap, type GestureSlot } from '@/lib/settings'
 import { retrySettingsBackup, settingsBackup } from '@/lib/settingsSync'
+import { clone } from '@/lib/value'
 import { voiceSupported } from '@/lib/voice'
 import { wakeLockSupported } from '@/lib/wakeLock'
-import ActionEditor from './ActionEditor.vue'
-import DisplayPreferences from './DisplayPreferences.vue'
 import RangeRow from './RangeRow.vue'
 import Segmented from './Segmented.vue'
 import Sheet from './Sheet.vue'
 import Toggle from './Toggle.vue'
 
+// Opening the remote should not load the display receiver or Deck editor.
+const ActionEditor = lazy(() => import('./ActionEditor.vue'))
+const DisplayPreferences = lazy(() => import('./DisplayPreferences.vue'))
+const QuickActionSettings = lazy(() => import('./QuickActionSettings.vue'))
 const CopySettingsSheet = lazy(() => import('./CopySettingsSheet.vue'))
 const BackupSheet = lazy(() => import('./BackupSheet.vue'))
 const emit = defineEmits<{ close: [] }>()
 const secure = computed(() => state.features.secure || location.protocol === 'https:')
 const encryptedSetup = 'On the PC, open Phone setup → Encrypted HTTPS & Voice Typing. Follow the certificate steps for this device, then scan the Encrypted HTTPS QR code on Connect.'
+const connectionLabel = computed(() => {
+  if (state.status === 'connected') return state.latency === null ? 'Connected' : `Connected · ${state.latency || '<1'} ms`
+  if (state.status === 'reconnecting') return 'Reconnecting…'
+  if (state.status === 'connecting') return 'Connecting…'
+  return 'Disconnected'
+})
 const dictationHelp = computed(() => {
   if (state.features.voice && voiceSupported()) {
-    return 'Voice typing is ready. Tap the microphone button in the typing panel to dictate onto your PC.'
+    return 'Voice typing is ready. Tap the microphone on the Trackpad or in the typing panel to dictate onto your PC.'
   }
   if (!secure.value) {
     return state.features.voice
@@ -56,17 +64,12 @@ const dictationHelp = computed(() => {
   }
   return 'This browser cannot access the microphone here. Trust WinPalm’s certificate on this device or use a browser that supports microphone capture over HTTPS.'
 })
-const connectionStatus = computed(() => {
-  if (state.status === 'connected') return 'Connected'
-  if (state.status === 'reconnecting') return 'Reconnecting…'
-  if (state.status === 'connecting') return 'Connecting…'
-  return 'Disconnected'
-})
 const confirmForget = ref(false)
 const confirmReset = ref(false)
 const showCopy = ref(false)
 const showBackup = ref(false)
 const sheet = ref<InstanceType<typeof Sheet>>()
+const featureArea = ref<HTMLElement>()
 const featureId = useId()
 const features = [
   { id: 'trackpad', label: 'Trackpad', icon: Touchpad },
@@ -85,7 +88,7 @@ async function selectFeature(id: Feature) {
   confirmForget.value = false
   confirmReset.value = false
   await nextTick()
-  sheet.value?.resetScroll()
+  sheet.value?.resetScroll(featureArea.value)
 }
 function featureKey(event: KeyboardEvent, index: number) {
   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
@@ -141,28 +144,25 @@ const times = (v: number) => `${v.toFixed(1)}×`
 <template>
   <Sheet ref="sheet" title="Settings" full @close="emit('close')">
     <section class="card">
-      <div class="flex items-center justify-between gap-3 py-3">
-        <div class="min-w-0 flex-1">
-          <div class="truncate text-[16px] font-semibold" :title="state.hostName">{{ state.hostName || 'PC' }}</div>
-          <div class="text-[13px] tabular-nums text-muted">
-            WinPalm {{ state.hostVersion }} · {{ connectionStatus }}<span v-if="state.status === 'connected'"> · {{ state.latency || '<1' }} ms</span>
-          </div>
-        </div>
+      <div class="flex items-center gap-2 pt-2.5">
+        <div class="min-w-0 flex-1 truncate text-[16px] font-semibold" :title="state.hostName">{{ state.hostName || 'PC' }}</div>
         <span
-          class="flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium"
-          :class="secure ? 'bg-good/15 text-good' : 'bg-warn/15 text-warn'"
+          class="flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-medium text-text"
+          :class="secure ? 'bg-good/15' : 'bg-warn/15'"
         >
-          <Lock v-if="secure" :size="12" aria-hidden="true" /><LockOpen v-else :size="12" aria-hidden="true" />
+          <Lock v-if="secure" :size="12" class="text-good" aria-hidden="true" /><LockOpen v-else :size="12" class="text-warn" aria-hidden="true" />
           {{ secure ? 'Encrypted' : 'Not encrypted' }}
         </span>
       </div>
+      <div class="pb-2.5 text-[13px] tabular-nums text-muted">
+        WinPalm {{ state.hostVersion }} · <span class="whitespace-nowrap">{{ connectionLabel }}</span>
+      </div>
       <p v-if="!secure" class="pb-3 text-[13px] leading-snug text-muted">
-        Others on this Wi-Fi could see what you type. To set up an encrypted connection, open WinPalm on the PC and
-        choose <b>Phone setup → Encrypted HTTPS &amp; Voice Typing</b>. Voice typing and some phone features need it too.
+        Others on this Wi-Fi could see what you type. On the PC, open <b>WinPalm → Phone setup → Encrypted HTTPS &amp; Voice Typing</b>.
       </p>
     </section>
 
-    <div class="mt-2">
+    <div ref="featureArea" class="mt-2">
       <div class="sticky top-0 z-10 -mx-1 bg-surface px-1 py-2">
         <div class="grid grid-cols-5 rounded-2xl bg-surface-2 p-1" role="tablist" aria-label="Feature settings">
           <button
@@ -194,8 +194,16 @@ const times = (v: number) => `${v.toFixed(1)}×`
             <Toggle
               v-model="settings.clickButtons"
               label="Show click buttons"
-              hint="Hold a click button and move another finger to drag."
+              hint="Click and Right-click buttons under the trackpad. Hold one and move another finger to drag."
             />
+            <Toggle
+              v-model="settings.showQuickActions"
+              label="Quick Actions"
+              :hint="settings.showQuickActions
+                ? 'Tap a shortcut to edit it. The row hides while typing or when space is tight.'
+                : 'Show up to five shortcuts above the trackpad.'"
+            />
+            <QuickActionSettings v-if="settings.showQuickActions" />
           </section>
           <h3 class="section">Pointer & dragging</h3>
           <section class="card">
@@ -367,6 +375,11 @@ const times = (v: number) => `${v.toFixed(1)}×`
           <h3 class="section">Typing</h3>
           <section class="card">
             <Toggle
+              v-model="settings.simpleTyping"
+              label="Simple typing layout"
+              hint="Hide modifier and arrow keys while typing with the phone keyboard to give the trackpad more room."
+            />
+            <Toggle
               v-model="settings.liveTyping"
               label="Live typing"
               hint="Text appears on the PC as you type, including autocorrect. Turn off to compose before sending."
@@ -406,11 +419,17 @@ const times = (v: number) => `${v.toFixed(1)}×`
           <section class="card">
             <RangeRow v-model="settings.deckButtonSize" label="Button size" :min="DECK_SIZE.min" :max="DECK_SIZE.max" :step="0.1" :format="pct" />
             <p class="pb-3 text-[13px] leading-snug text-muted">
-              This size applies to this device. Wider screens show more columns.
+              Smaller buttons fit more on a page. Wider screens, like a phone turned sideways, show more columns.
             </p>
+            <Toggle
+              v-if="state.features.activeApp"
+              v-model="settings.deckFollowApp"
+              label="Follow active app"
+              hint="Switch Deck to the page linked to the PC app in front."
+            />
           </section>
           <p class="mt-4 text-[13px] leading-relaxed text-muted">
-            To add or arrange shared shortcuts, open the main Deck tab and tap Edit.
+            To add or arrange shortcuts and link pages to apps, open Deck and tap Edit. These preferences apply to this device.
           </p>
         </template>
       </section>

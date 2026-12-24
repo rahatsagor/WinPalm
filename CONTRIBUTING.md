@@ -19,7 +19,7 @@ WinPalm is a Windows tray host around a Rust server/input engine and a Vue phone
 | `packaging/` | Per-user installer and user-run test launcher |
 | `docs/` | Public protocol and release documentation |
 
-Use `scripts/build.ps1` for a complete Windows build. It creates a disposable web dependency workspace and stores .NET/Cargo output outside this checkout. CI overrides the development directory with the runner's temporary folder.
+Use `scripts/build.ps1` for a complete Windows build. It creates a disposable web dependency workspace and stores .NET/Cargo output outside this checkout. CI overrides the development directory with the runner's temporary folder. CI skips pushes to `main` and pull requests that only touch `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `docs/**`, or GitHub issue and pull request templates; `THIRD_PARTY_NOTICES.md` and `CHANGELOG.md` remain covered, and manual runs and release workflows always run full x64 and ARM64 validation.
 
 For individual Rust checks, `cargo fmt --all --check`, `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked --all-targets` are the baseline. `.cargo/config.toml` keeps target output in the sibling development folder and links the Windows C runtime statically. The Windows host is `net10.0-windows`; install the exact SDK selected in `global.json` so the SDK's implicit dependencies match the locked package versions. Desktop service changes require running `Test-WinPalm.cmd` on Windows.
 
@@ -67,6 +67,37 @@ Check repeated access-grant messages and delayed approval refreshes as well;
 neither may interrupt a newly started view. In fullscreen, rotate between
 portrait and landscape and use a hardware keyboard to enter, navigate and exit.
 Hidden app navigation must stay inaccessible and work again after Exit or Stop.
+Start from default settings, not a preconfigured preview. Check that a tap on
+the live picture clicks only in fullscreen, including from the pinned card.
+Switch to View only while holding a hardware key. Check that the key releases,
+further keys stay local and Pointer here is disabled. Reenter fullscreen and
+verify it stays in View only without changing the preview setting. With Windows
+blocking remote input, check the guidance.
+With the phone upright, turn the fullscreen picture both ways. Check that the
+whole image fits, taps still hit the right pixels, black bars ignore taps, and
+pinch and pan follow your fingers. Fit keeps the angle; tapping the angle or
+exiting fullscreen restores the upright picture without a new connection.
+With Touch on, try a double-tap, swipe, hold and lift, then hold and drag.
+Lift outside the picture, begin a pinch during a swipe, change rotation in a
+drag and interrupt the connection. Check for one release and no surprise click.
+On the synthetic host, `RUST_LOG=warn,winpalm::synth=info` shows the resulting
+display events without posting them to the desktop. On a real Windows PC, check
+a File Explorer item and a scrollable pane on an offset monitor.
+
+Pin a live stream and switch to Trackpad. Tap the grip to change corners, drag
+the grip and picture, and check that neither drag opens Display. The fullscreen
+button should fill the viewport; Exit should restore Trackpad and the previous
+card position. Tap the picture to open Display without restarting the stream.
+Switch tabs again and close the card to end viewing.
+With the card pinned, open the typing panel on Trackpad and in Keyboard → Type.
+Turn Live off. Check that you can reach the field, Send and each card button
+with the phone keyboard open, including in a short viewport. Drag to both ends
+of the pad and rotate the phone without restarting the stream.
+Enable Quick Actions in Trackpad settings, add and reorder a shortcut and
+reload. Check that the row stays above the pad and clear of the pinned card,
+and disappears while typing. The synthetic host does not show a real pointer
+ring; on a Windows PC, check that Find My Pointer follows the cursor across
+monitors and fades without taking focus or blocking clicks.
 
 Windows capture runs on one serialized worker, with a coalesced monitor-change
 flag and a synchronous generation gate. Unlike an asynchronous capture startup,

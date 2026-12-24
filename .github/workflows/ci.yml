@@ -3,7 +3,17 @@ name: CI
 on:
   push:
     branches: [main]
+    # Keep packaged Markdown (THIRD_PARTY_NOTICES.md, CHANGELOG.md) and build inputs covered.
+    paths-ignore: &docs
+      - 'README.md'
+      - 'CONTRIBUTING.md'
+      - 'SECURITY.md'
+      - 'docs/**'
+      - '.github/ISSUE_TEMPLATE/**'
+      - '.github/PULL_REQUEST_TEMPLATE.md'
+      - '.github/PULL_REQUEST_TEMPLATE/**'
   pull_request:
+    paths-ignore: *docs
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -16,8 +26,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ inputs.ref || github.ref }}
-  cancel-in-progress: true
+  # Pull requests use a cumulative diff. Consecutive main pushes can cover
+  # different components, so one must not cancel the other's checks.
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || inputs.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   windows:

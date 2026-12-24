@@ -78,6 +78,126 @@ function dialogButton(text: string): HTMLButtonElement {
 }
 
 describe('DeckView', () => {
+  it('follows linked apps after a press finishes, and holds the page when pinned', async () => {
+    const { socket, settings, view } = await deckView('essentials')
+    socket.receive({ t: 'features', features: { ...welcome.features, activeApp: true } })
+    socket.receive({ t: 'deck', revision: 1, deck: { ...deck, pages: [
+      { ...deck.pages[0], appId: 'explorer.exe' },
+      { ...deck.pages[1], appId: 'msedge.exe' },
+    ] } })
+    expect(socket.sent.some((message) => message.t === 'followActiveApp')).toBe(false)
+    settings.deckFollowApp = true
+    await nextTick()
+    expect(socket.sent).toContainEqual({ t: 'followActiveApp', enabled: true })
+    expect(socket.sent.some((message) => message.t === 'apps')).toBe(false)
+
+    pointer(tile('Mute'), 'pointerdown')
+    socket.receive({ t: 'activeApp', appId: 'msedge.exe' })
+    await nextTick()
+    expect(settings.deckPage).toBe('essentials')
+    pointer(tile('Mute'), 'pointerup')
+    await nextTick()
+    expect(settings.deckPage).toBe('apps')
+    expect(socket.sent).toContainEqual(expect.objectContaining({ t: 'action', action: { kind: 'media', key: 'mute' } }))
+
+    const pin = view.get('button[aria-label="Pin Deck page"]')
+    await pin.trigger('click')
+    expect(pin.attributes('aria-pressed')).toBe('true')
+    expect(socket.sent).toContainEqual({ t: 'followActiveApp', enabled: false })
+    socket.receive({ t: 'activeApp', appId: 'explorer.exe' })
+    await nextTick()
+    expect(settings.deckPage).toBe('apps')
+    await pin.trigger('click')
+    socket.receive({ t: 'activeApp', appId: 'explorer.exe' })
+    await nextTick()
+    expect(settings.deckPage).toBe('essentials')
+    view.unmount()
+  })
+
+  it('subscribes to the front app only while Deck is visible and control is available', async () => {
+    const { socket, settings, view } = await deckView('essentials')
+    const subscriptions = () => socket.sent.filter(m => m.t === 'followActiveApp').map(m => m.enabled)
+    const visibility = (value: DocumentVisibilityState) => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value })
+      document.dispatchEvent(new Event('visibilitychange'))
+    }
+    try {
+      socket.receive({ t: 'features', features: { ...welcome.features, activeApp: true } })
+      socket.receive({ t: 'deck', deck: { ...deck, pages: [deck.pages[0], { ...deck.pages[1], appId: 'msedge.exe' }] } })
+      settings.deckFollowApp = true
+      visibility('hidden')
+      expect(subscriptions()).toEqual([true, false])
+      socket.receive({ t: 'activeApp', appId: 'msedge.exe' })
+      await nextTick()
+      expect(settings.deckPage).toBe('essentials')
+      socket.receive({ t: 'paused', paused: true })
+      visibility('visible')
+      expect(subscriptions()).toEqual([true, false])
+      socket.receive({ t: 'paused', paused: false })
+      expect(subscriptions()).toEqual([true, false, true])
+      socket.receive({ t: 'activeApp', appId: 'msedge.exe' })
+      await nextTick()
+      expect(settings.deckPage).toBe('apps')
+    } finally {
+      Reflect.deleteProperty(document, 'visibilityState')
+      view.unmount()
+    }
+  })
+
+  it('resumes following after another device removes the page being edited', async () => {
+    const { socket, settings, view } = await deckView('essentials')
+    socket.receive({ t: 'features', features: { ...welcome.features, activeApp: true } })
+    settings.deckFollowApp = true
+    await view.findAll('button').find(button => button.text() === 'Edit')!.trigger('click')
+    await view.get('[data-group-id="essentials"]').trigger('click')
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull()
+    socket.receive({ t: 'deck', deck: { ...deck, pages: [
+      deck.pages[1],
+      { id: 'browser', name: 'Browser', columns: 3, appId: 'msedge.exe', tiles: [] },
+    ] } })
+    await flushPromises()
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    socket.receive({ t: 'activeApp', appId: 'msedge.exe' })
+    await nextTick()
+    expect(settings.deckPage).toBe('apps')
+    await view.findAll('button').find(button => button.text() === 'Done')!.trigger('click')
+    expect(settings.deckPage).toBe('browser')
+    view.unmount()
+  })
+
+  it('adds a starter page without altering the existing deck', async () => {
+    const { view, settings } = await deckView('essentials')
+    await view.findAll('button').find((button) => button.text() === 'Edit')!.trigger('click')
+    await view.get('button[aria-label="Add starter page"]').trigger('click')
+    const dialog = document.querySelector('[role="dialog"][aria-label="Starter pages"]')!
+    Array.from(dialog.querySelectorAll('button')).find((button) => button.textContent?.trim().startsWith('PowerPoint'))!.click()
+    await flushPromises()
+    expect(conn.state.deck?.pages.slice(0, 2)).toEqual(deck.pages)
+    const starter = conn.state.deck?.pages[2]
+    expect(starter).toMatchObject({ name: 'PowerPoint' })
+    expect(starter?.tiles.map((tile) => tile.label)).toEqual(['Previous slide', 'Next slide', 'Black screen'])
+    expect(settings.deckPage).toBe(starter?.id)
+    view.unmount()
+  })
+
+  it('saves an app link on an existing page through the page editor', async () => {
+    const { socket, view } = await deckView('essentials')
+    socket.receive({ t: 'features', features: { ...welcome.features, activeApp: true } })
+    await view.findAll('button').find((button) => button.text() === 'Edit')!.trigger('click')
+    await view.get('[data-group-id="essentials"]').trigger('click')
+    dialogButton('Choose app').click()
+    await nextTick()
+    socket.receive({ t: 'apps', apps: [{ id: 'notepad.exe', name: 'Notepad', running: false, active: false, hidden: false }] })
+    await nextTick()
+    dialogButton('Notepad').click()
+    await nextTick()
+    dialogButton('Done').click()
+    await flushPromises()
+    expect(conn.state.deck?.pages[0]).toMatchObject({ id: 'essentials', appId: 'notepad.exe' })
+    expect(conn.state.deck?.pages[1]).toEqual(deck.pages[1])
+    view.unmount()
+  })
+
   it('runs the pressed tile by id when another device reorders before the finger lifts', async () => {
     const { socket, view } = await deckView('essentials')
     pointer(tile('Mute'), 'pointerdown')

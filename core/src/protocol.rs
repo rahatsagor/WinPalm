@@ -108,6 +108,7 @@ pub enum SystemAction {
     ShowDesktop,
     Launchpad,
     Spotlight,
+    FindPointer,
     SpaceLeft,
     SpaceRight,
     AppSwitcher,
@@ -297,9 +298,21 @@ pub enum ClientMessage {
     /// Release every key and button this device holds.
     Release,
     Apps,
+    FollowActiveApp {
+        enabled: bool,
+    },
     AppAction {
         id: String,
         op: AppOp,
+    },
+    WindowDisplays {
+        id: u32,
+        app_id: Option<String>,
+    },
+    MoveWindow {
+        id: u32,
+        app_id: String,
+        display_id: String,
     },
     DeckSave {
         deck: Deck,
@@ -371,6 +384,56 @@ pub enum ClientMessage {
     DisplayFocus {
         id: u32,
     },
+    DisplayTap {
+        id: u32,
+        x: f64,
+        y: f64,
+    },
+    DisplayTouch {
+        id: u32,
+        op: DisplayOp,
+        x: f64,
+        y: f64,
+    },
+    DisplayTransform {
+        id: u32,
+        x: f64,
+        y: f64,
+        phase: TransformPhase,
+        scale: f64,
+        rotation: f64,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TransformPhase {
+    Begin,
+    Change,
+    End,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DisplayOp {
+    // The original displayFocus and displayTap messages use the same input path.
+    #[serde(skip)]
+    Focus,
+    #[serde(skip)]
+    Tap,
+    #[serde(skip)]
+    Transform {
+        phase: TransformPhase,
+        scale: f64,
+        rotation: f64,
+    },
+    SmartZoom,
+    RightClick,
+    ScrollStart,
+    DragStart,
+    Move,
+    End,
+    Cancel,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -406,6 +469,8 @@ pub struct SettingsSource {
 #[serde(rename_all = "camelCase")]
 pub struct HostInfo {
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub home_screen_name: Option<String>,
     pub version: String,
     pub os: String,
 }
@@ -420,6 +485,12 @@ pub struct Features {
     pub display: bool,
     pub display_requests: bool,
     pub display_original: bool,
+    pub display_tap: bool,
+    pub display_touch: bool,
+    pub display_transform: bool,
+    pub window_moves: bool,
+    pub active_app: bool,
+    pub find_pointer: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -532,6 +603,17 @@ pub enum ServerMessage {
         apps: Vec<AppEntry>,
     },
     AppsChanged,
+    ActiveApp {
+        app_id: Option<String>,
+    },
+    WindowDisplays {
+        id: u32,
+        displays: Vec<DisplayInfo>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        current_display_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
     DisplayAccess {
         allowed: bool,
     },

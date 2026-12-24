@@ -38,6 +38,16 @@ pub fn core_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
 
+/// Value WinPalm writes to `dwExtraInfo` on every input event it generates.
+pub fn input_event_marker() -> u64 {
+    input::EVENT_MARKER as u64
+}
+
+/// Largest deck file the PC imports; exports stay under it.
+pub fn max_deck_file_bytes() -> u64 {
+    deck::MAX_DECK_FILE_BYTES as u64
+}
+
 /// Route `tracing` output to stderr (and so to Console.app via the app's
 /// log capture). `filter` uses `RUST_LOG` syntax, e.g. `info,winpalm_core=debug`.
 pub fn init_logging(filter: String) {

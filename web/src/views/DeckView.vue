@@ -1,15 +1,18 @@
 <script setup lang="ts">
-import { Check, LoaderCircle, Pencil, Plus, Redo2, Undo2 } from '@lucide/vue'
+import { Check, LayoutTemplate, LoaderCircle, Pencil, Pin, Plus, Redo2, Undo2 } from '@lucide/vue'
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, watch } from 'vue'
 import PageEditor from '@/components/PageEditor.vue'
 import GroupTabs from '@/components/GroupTabs.vue'
 import TileEditor from '@/components/TileEditor.vue'
 import HapticSwitch from '@/components/HapticSwitch.vue'
+import Sheet from '@/components/Sheet.vue'
 import TileFace from '@/components/TileFace.vue'
-import { notify, runAction, state } from '@/lib/connection'
-import { LIMITS, clone, deckHistory, newId, newPage, newTile, redoDeck, saveDeck, undoDeck } from '@/lib/deck'
-import { REFERENCE_WIDTH, deckColumns, tileWidth } from '@/lib/deckGrid'
+import { notify, onMessage, runAction, send, state } from '@/lib/connection'
+import { LIMITS, STARTER_PAGES, clone, deckHistory, makeStarterPage, newId, newPage, newTile, pageForApp, redoDeck, saveDeck, undoDeck } from '@/lib/deck'
+import { REFERENCE_WIDTH, deckColumns, tileGap, tileWidth } from '@/lib/deckGrid'
+import { viewerFullscreen } from '@/lib/display'
 import { haptic } from '@/lib/haptics'
+import { onPageHidden } from '@/lib/heldPointers'
 import { Mod, type Deck, type DeckPage, type Tile } from '@/lib/protocol'
 import { settings } from '@/lib/settings'
 
@@ -25,6 +28,26 @@ const tileEdit = ref<{ tile: Tile; pageId: string; isNew: boolean } | null>(null
 const pageEdit = ref<string | null>(null)
 const editedPage = computed(() => (pageEdit.value ? pageById(pageEdit.value) : undefined))
 const scroller = ref<HTMLElement>()
+const choosingStarter = ref(false)
+const visible = ref(false)
+const foreground = ref(document.visibilityState !== 'hidden')
+const activeApp = ref<string | null>(null)
+const followEnabled = computed(() => settings.deckFollowApp && state.features.activeApp)
+const trackingApp = computed(() => !!followEnabled.value && visible.value && foreground.value && !viewerFullscreen.value
+  && !settings.deckPinned && !state.paused && state.status === 'connected')
+const matchedPage = computed(() => trackingApp.value && activeApp.value ? pageForApp(pages.value, activeApp.value)?.id : undefined)
+const pendingPage = ref<string>()
+const scrolling = ref(false)
+const pageTouches = reactive(new Set<number>())
+
+watch(trackingApp, (enabled) => {
+  activeApp.value = null
+  if (state.features.activeApp && state.status === 'connected') send({ t: 'followActiveApp', enabled })
+}, { flush: 'sync' })
+watch(matchedPage, (id) => { pendingPage.value = id })
+const offActiveApp = onMessage((message) => {
+  if (message.t === 'activeApp' && trackingApp.value) activeApp.value = message.appId
+})
 
 /** Width inside a page's padding (px-3 on each side). */
 const gridWidth = ref(0)
@@ -39,8 +62,15 @@ watch(scroller, (el, old) => {
 })
 onBeforeUnmount(() => resizer?.disconnect())
 
-const columns = (p: DeckPage) => deckColumns(p.columns, gridWidth.value, settings.deckButtonSize)
-const tileSize = (p: DeckPage) => tileWidth(columns(p), gridWidth.value || REFERENCE_WIDTH)
+const grids = computed(() => pages.value.map((page) => {
+  const width = gridWidth.value || REFERENCE_WIDTH
+  const columns = deckColumns(page.columns, width, settings.deckButtonSize)
+  return {
+    page,
+    size: tileWidth(columns, width),
+    style: { gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`, gap: `${tileGap(columns, width)}px` },
+  }
+}))
 
 async function mutate(change: (deck: Deck) => void): Promise<boolean> {
   if (!deck.value || deckHistory.saving) return false
@@ -60,7 +90,9 @@ function selectPage(i: number, smooth = true) {
 let scrollTimer: ReturnType<typeof setTimeout> | undefined
 function onScroll() {
   clearTimeout(scrollTimer)
+  scrolling.value = true
   scrollTimer = setTimeout(() => {
+    scrolling.value = false
     const el = scroller.value
     if (!el || editing.value) return
     const i = Math.round(el.scrollLeft / Math.max(1, el.clientWidth))
@@ -75,19 +107,22 @@ function onScroll() {
 // Runs on every deck change, as the getter returns a new array each time:
 // another device can also reorder the pages.
 watch(
-  () => [pages.value.length, editing.value],
+  () => JSON.stringify([editing.value, pages.value.map((p) => p.id)]),
   async () => {
     await nextTick()
+    if (settings.deckPinned && pages.value.length && !pageById(settings.deckPage)) settings.deckPinned = false
     selectPage(index.value, false)
   },
   { immediate: true })
 
 // The page strip loses its scroll position while another tab is open.
 onActivated(() => {
+  visible.value = true
   selectPage(index.value, false)
 })
 
 function selectGroup(id: string) {
+  pendingPage.value = undefined
   if (id === page.value?.id && editing.value) pageEdit.value = id
   else selectPage(pages.value.findIndex((p) => p.id === id))
 }
@@ -131,6 +166,13 @@ interface Press {
   longPressed: boolean
 }
 const press = ref<Press | null>(null)
+const busyWithPage = computed(() => editing.value || !!press.value || !!tileEdit.value
+  || !!pageEdit.value || choosingStarter.value || scrolling.value || pageTouches.size > 0)
+watch([pendingPage, busyWithPage], ([id, busy]) => {
+  if (!id || busy || id !== matchedPage.value) return
+  pendingPage.value = undefined
+  selectPage(pages.value.findIndex((page) => page.id === id), false)
+})
 const ghost = ref({ x: 0, y: 0 })
 let longTimer: ReturnType<typeof setTimeout> | undefined
 
@@ -231,6 +273,7 @@ function onLostCapture(event: PointerEvent) {
 // lost) must still end the press, or no tile would respond again.
 function onStrayUp(event: PointerEvent) {
   if (press.value?.pointerId === event.pointerId) onTileUp(event, true)
+  if (pageTouches.delete(event.pointerId) && event.type === 'pointercancel') onScroll()
 }
 
 function endPress(save = true) {
@@ -244,15 +287,31 @@ function endPress(save = true) {
 
 // A remote save replaces the draft being dragged. End that drag without
 // saving its earlier positions back over the newer deck.
-watch(deck, () => { if (press.value?.reordered) endPress(false) })
+watch(deck, () => {
+  if (press.value?.reordered) endPress(false)
+  if (pageEdit.value && !editedPage.value) pageEdit.value = null
+})
 
+function visibilityChanged() { foreground.value = document.visibilityState !== 'hidden' }
 onMounted(() => {
+  visible.value = true
+  document.addEventListener('visibilitychange', visibilityChanged)
   document.addEventListener('pointerup', onStrayUp)
   document.addEventListener('pointercancel', onStrayUp)
 })
-onDeactivated(endPress)
-onBeforeUnmount(() => {
+function clearInteraction() {
+  clearTimeout(scrollTimer)
+  scrolling.value = false
+  pageTouches.clear()
   endPress()
+}
+onPageHidden(clearInteraction)
+onDeactivated(() => { visible.value = false; clearInteraction() })
+onBeforeUnmount(() => {
+  visible.value = false
+  clearInteraction()
+  offActiveApp()
+  document.removeEventListener('visibilitychange', visibilityChanged)
   document.removeEventListener('pointerup', onStrayUp)
   document.removeEventListener('pointercancel', onStrayUp)
 })
@@ -307,15 +366,28 @@ async function addPage() {
   pageEdit.value = created.id
 }
 
+async function addStarter(starter: (typeof STARTER_PAGES)[number]) {
+  if (pages.value.length >= LIMITS.pages) return
+  const created = makeStarterPage(starter)
+  if (!(await mutate((d) => d.pages.push(created)))) return
+  settings.deckPage = created.id
+  choosingStarter.value = false
+}
+
 // Like tiles, the edited page is found by id, and the editor closes by
 // itself if another device removes the page.
-async function savePage(values: { name: string; columns: number }) {
+async function savePage(values: { name: string; columns: number; appId?: string }) {
   const id = pageEdit.value
   const current = id ? pageById(id) : undefined
-  if (!current || (current.name === values.name && current.columns === values.columns)) { pageEdit.value = null; return }
+  if (!current || (current.name === values.name && current.columns === values.columns && current.appId === values.appId)) { pageEdit.value = null; return }
   const saved = await mutate((d) => {
     const target = d.pages.find((p) => p.id === id)
-    if (target) Object.assign(target, values)
+    if (target) {
+      target.name = values.name
+      target.columns = values.columns
+      if (values.appId) target.appId = values.appId
+      else delete target.appId
+    }
   })
   if (saved && pageEdit.value === id) pageEdit.value = null
 }
@@ -365,7 +437,26 @@ const dragged = computed(() => (press.value?.moved && editing.value ? pageById(p
           <Plus :size="17" />
         </button>
       </GroupTabs>
+      <button
+        v-if="followEnabled && !editing && page"
+        type="button"
+        class="grid size-8 shrink-0 place-items-center rounded-full"
+        :class="settings.deckPinned ? 'bg-accent-soft text-accent' : 'text-muted'"
+        aria-label="Pin Deck page"
+        :aria-pressed="settings.deckPinned"
+        :title="settings.deckPinned ? 'Unpin this Deck page' : 'Pin this Deck page'"
+        @click="settings.deckPinned = !settings.deckPinned"
+      ><Pin :size="17" /></button>
       <template v-if="editing">
+        <button
+          v-if="pages.length < LIMITS.pages"
+          type="button"
+          class="grid size-8 shrink-0 place-items-center rounded-full text-muted disabled:opacity-30"
+          aria-label="Add starter page"
+          title="Starter pages"
+          :disabled="deckHistory.saving"
+          @click="choosingStarter = true"
+        ><LayoutTemplate :size="17" /></button>
         <button
           type="button"
           class="grid size-8 shrink-0 place-items-center rounded-full text-muted disabled:opacity-30"
@@ -408,17 +499,18 @@ const dragged = computed(() => (press.value?.moved && editing.value ? pageById(p
       ref="scroller"
       class="no-scrollbar flex min-h-0 flex-1 snap-x snap-mandatory"
       :class="editing ? 'overflow-hidden' : 'overflow-x-auto'"
+      @pointerdown="pageTouches.add($event.pointerId)"
       @scroll.passive="onScroll"
     >
       <section
-        v-for="(p, pi) in pages"
+        v-for="({ page: p, size, style }, pi) in grids"
         v-show="!editing || pi === index"
         :key="p.id"
         class="no-scrollbar h-full w-full shrink-0 snap-start overflow-y-auto overscroll-contain px-3 pb-3"
         role="tabpanel"
         :aria-label="p.name"
       >
-        <div class="grid gap-2.5" :style="{ gridTemplateColumns: `repeat(${columns(p)}, minmax(0, 1fr))` }">
+        <div class="grid" :style="style">
           <label
             v-for="(tile, ti) in p.tiles"
             :key="tile.id"
@@ -445,7 +537,7 @@ const dragged = computed(() => (press.value?.moved && editing.value ? pageById(p
             @keydown.space.prevent="activate(p.id, tile)"
             @contextmenu.prevent
           >
-            <TileFace :tile="tile" :size="tileSize(p)" />
+            <TileFace :tile="tile" :size="size" />
             <span v-if="status.get(tile.id) === 'running'" class="absolute inset-0 grid place-items-center rounded-[22px] bg-bg/50">
               <LoaderCircle class="animate-spin" :size="20" />
             </span>
@@ -478,7 +570,7 @@ const dragged = computed(() => (press.value?.moved && editing.value ? pageById(p
       :class="!dragged.color && 'bg-surface-2'"
       :style="{ left: `${ghost.x}px`, top: `${ghost.y}px`, width: `${press.width}px`, height: `${press.height}px`, transform: 'scale(1.06)', ...tileStyle(dragged) }"
     >
-      <TileFace :tile="dragged" :size="page ? tileSize(page) : 0" />
+      <TileFace :tile="dragged" :size="grids[index]?.size" />
     </div>
 
     <TileEditor
@@ -502,6 +594,22 @@ const dragged = computed(() => (press.value?.moved && editing.value ? pageById(p
       @remove="removePage"
       @close="pageEdit = null"
     />
+    <Sheet v-if="choosingStarter" title="Starter pages" :closable="!deckHistory.saving" @close="choosingStarter = false">
+      <button
+        v-for="starter in STARTER_PAGES"
+        :key="starter.appId ?? starter.name"
+        type="button"
+        class="mb-2 flex min-h-14 w-full items-center gap-3 rounded-2xl bg-surface-2 px-4 py-2 text-left disabled:opacity-50"
+        :disabled="deckHistory.saving"
+        @click="addStarter(starter)"
+      >
+        <Plus :size="18" class="shrink-0 text-accent" />
+        <span class="min-w-0">
+          <span class="block text-[15px]">{{ starter.name }}</span>
+          <span class="block text-[13px] text-muted">{{ starter.tiles.map((tile) => tile.label).join(' · ') }}</span>
+        </span>
+      </button>
+    </Sheet>
   </div>
 </template>
 

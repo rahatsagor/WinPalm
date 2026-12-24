@@ -1,11 +1,57 @@
 <script setup lang="ts">
 import { AppWindow, Calculator, FileText, FolderOpen, Globe, Settings, SquareTerminal } from '@lucide/vue'
-import { computed, ref, watch } from 'vue'
-import { iconUrl, state } from '@/lib/connection'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { state } from '@/lib/connection'
+import { appIcon, loadAppIcon, observeIcon } from '@/lib/icons'
 
-const props = withDefaults(defineProps<{ id: string; size?: number }>(), { size: 48 })
+const props = withDefaults(defineProps<{ id: string; size?: number; lazy?: boolean }>(), { size: 48, lazy: false })
+const root = ref<HTMLElement>()
+const src = ref<string>()
 const failed = ref(false)
-watch(() => [props.id, props.size, state.sessionKey, state.apps], () => (failed.value = false))
+const visible = ref(!props.lazy)
+let stopObserving: (() => void) | undefined
+let loadGeneration = 0
+
+watch(root, (el) => {
+  stopObserving?.()
+  stopObserving = undefined
+  if (!props.lazy || !el) return
+  stopObserving = observeIcon(el, (seen) => {
+    if (seen) {
+      visible.value = true
+      stopObserving?.()
+      stopObserving = undefined
+    }
+  })
+}, { flush: 'post' })
+
+watch(() => [props.id, props.size, props.lazy, visible.value, state.sessionKey] as const, ([id, size, lazy, seen, sessionKey]) => {
+  const current = ++loadGeneration
+  failed.value = false
+  if (!id || !sessionKey) {
+    src.value = undefined
+    return
+  }
+  const cached = appIcon(id, size)
+  if (cached) {
+    src.value = cached
+    return
+  }
+  src.value = undefined
+  if (lazy && !seen) return
+  void loadAppIcon(id, size)
+    .then((url) => {
+      if (current === loadGeneration) src.value = url
+    })
+    .catch(() => {
+      if (current === loadGeneration) failed.value = true
+    })
+}, { immediate: true })
+
+onBeforeUnmount(() => {
+  loadGeneration++
+  stopObserving?.()
+})
 
 // Useful even when an app has no Windows icon, is on a disconnected drive,
 // or is one of Windows' protocol-only built-ins.
@@ -24,19 +70,20 @@ const fallback = computed(() => builtins[props.id as keyof typeof builtins] ?? {
 </script>
 
 <template>
-  <img
-    v-if="!failed && id && state.sessionKey"
-    :src="iconUrl(id, size)"
-    :width="size"
-    :height="size"
-    alt=""
-    loading="lazy"
-    decoding="async"
-    draggable="false"
-    class="pointer-events-none object-contain select-none"
-    @error="failed = true"
-  />
-  <span v-else class="grid shrink-0 place-items-center rounded-[22%]" :style="{ width: `${size}px`, height: `${size}px`, color: fallback.color, background: `color-mix(in srgb, ${fallback.color} 16%, var(--surface-2))` }">
-    <component :is="fallback.icon" :size="size * 0.6" :stroke-width="1.65" />
+  <span ref="root" class="inline-grid shrink-0 place-items-center" :style="{ width: `${size}px`, height: `${size}px` }">
+    <img
+      v-if="src && !failed"
+      :src="src"
+      :width="size"
+      :height="size"
+      alt=""
+      decoding="async"
+      draggable="false"
+      class="pointer-events-none size-full object-contain select-none"
+      @error="failed = true"
+    />
+    <span v-else class="grid size-full place-items-center rounded-[22%]" :style="{ color: fallback.color, background: `color-mix(in srgb, ${fallback.color} 16%, var(--surface-2))` }">
+      <component :is="fallback.icon" :size="size * 0.6" :stroke-width="1.65" />
+    </span>
   </span>
 </template>

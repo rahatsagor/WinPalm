@@ -1,7 +1,8 @@
 // High-level input helpers shared by the trackpad, keyboards and deck.
 
-import { send, onMessage, pointer, labels, isOpen, state as connection } from './connection'
+import { send, onMessage, pointer, labels, isOpen, notify, state as connection } from './connection'
 import { haptic } from './haptics'
+import { forgetHardwareKeys } from './hardware'
 import { Key, MODIFIER_CODES } from './keys'
 import { Modifiers } from './modifiers'
 import type { MediaKey, MouseButton, TextMode } from './protocol'
@@ -186,9 +187,28 @@ export function pressMedia(key: MediaKey): () => void {
   return stop
 }
 
+const MAX_TEXT_BYTES = 64 * 1024
+const MAX_EDIT_DELETE = 4_096
+const textEncoder = new TextEncoder()
+
+export function checkTextLimit(text: string): boolean {
+  if (text.length <= MAX_TEXT_BYTES && textEncoder.encode(text).length <= MAX_TEXT_BYTES) return true
+  notify('That text is too long to send at once.', 'warning', 'tooLong')
+  return false
+}
+
+/** Paste clipboard text directly onto the PC without shortcut conversion. */
+export function pasteText(text: string): boolean {
+  if (!text) return true
+  if (!checkTextLimit(text)) return false
+  modifiers.clearLatched()
+  return send({ t: 'text', text, mode: 'paste' })
+}
+
 /** Returns whether the text went to the PC. */
 export function typeText(text: string, mode: TextMode = settings.textMode): boolean {
   if (!text) return true
+  if (!checkTextLimit(text)) return false
   // With a one-shot modifier waiting, a single character becomes a shortcut.
   if (modifiers.pending() && [...text].length === 1 && tapChar(text)) return true
   modifiers.clearLatched()
@@ -198,6 +218,7 @@ export function typeText(text: string, mode: TextMode = settings.textMode): bool
 /** Returns whether the change went to the PC. */
 export function edit(deleteCount: number, insert: string): boolean {
   if (deleteCount === 0 && !insert) return true
+  if (deleteCount > MAX_EDIT_DELETE || !checkTextLimit(insert)) return false
   return send({ t: 'edit', delete: deleteCount, insert })
 }
 
@@ -210,6 +231,7 @@ export function releaseAll() {
   mediaCount.clear()
   modifiers.reset(false)
   pointer.reset()
+  forgetHardwareKeys()
   send({ t: 'release' })
   haptic('medium')
 }

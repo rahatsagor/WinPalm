@@ -1,5 +1,5 @@
 //! Native input on the interactive Windows desktop. No hooks or polling thread.
-use super::{EventSink, GestureKind, Synth, momentum_phase, scroll_phase};
+use super::{DisplayAction, DisplayPoint, EVENT_MARKER, EventSink, GestureKind, Synth, momentum_phase, scroll_phase};
 use crate::keycodes::{self, flags};
 use crate::protocol::{MediaKey, MouseButton};
 use std::collections::HashSet;
@@ -21,7 +21,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetWindowThreadProcessId, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
 };
 
-const TAG: usize = 0x57504c4d;
+const TAG: usize = EVENT_MARKER;
 
 fn integrity(process: HANDLE) -> Option<u32> {
     // The buffer contains a SID pointer, so keep pointer-sized alignment.
@@ -173,6 +173,11 @@ pub struct WindowsSink {
     /// Caps Lock as WinPalm last set it. Windows takes a moment to process
     /// a toggle, so a key typed straight after must not read the old state.
     caps: Option<(bool, Instant)>,
+    /// Last left single-tap position so a drifted double-tap lands inside
+    /// Windows' strict double-click rectangle.
+    last_display_tap: Option<(u64, f64, f64)>,
+    /// Whether DisplayAction::Down actually posted a left button down.
+    display_dragging: bool,
 }
 impl WindowsSink {
     pub fn new() -> Self {
@@ -364,6 +369,158 @@ impl WindowsSink {
         };
         Self::send(&[keyboard(vk, 0, if down { 0 } else { KEYEVENTF_KEYUP })]);
     }
+    fn button(button: MouseButton, down: bool) {
+        let (data, flag) = match (button, down) {
+            (MouseButton::Left, true) => (0, MOUSEEVENTF_LEFTDOWN),
+            (MouseButton::Left, false) => (0, MOUSEEVENTF_LEFTUP),
+            (MouseButton::Right, true) => (0, MOUSEEVENTF_RIGHTDOWN),
+            (MouseButton::Right, false) => (0, MOUSEEVENTF_RIGHTUP),
+            (MouseButton::Middle, true) => (0, MOUSEEVENTF_MIDDLEDOWN),
+            (MouseButton::Middle, false) => (0, MOUSEEVENTF_MIDDLEUP),
+            (MouseButton::Back, true) => (1, MOUSEEVENTF_XDOWN),
+            (MouseButton::Back, false) => (1, MOUSEEVENTF_XUP),
+            (MouseButton::Forward, true) => (2, MOUSEEVENTF_XDOWN),
+            (MouseButton::Forward, false) => (2, MOUSEEVENTF_XUP),
+        };
+        Self::send(&[mouse(0, 0, data, flag)]);
+    }
+    fn scroll(&mut self, dx: f64, dy: f64, phase: u8, momentum: u8) {
+        // Convert point deltas to high-resolution wheel units; retain
+        // fractions so very slow scrolling never disappears. Deltas
+        // follow macOS, where positive X scrolls left; a positive
+        // Windows horizontal wheel scrolls right.
+        self.wheel_remainder.0 -= dx * WHEEL_UNITS_PER_POINT;
+        self.wheel_remainder.1 += dy * WHEEL_UNITS_PER_POINT;
+        let x = self.wheel_remainder.0.trunc() as i32;
+        let y = self.wheel_remainder.1.trunc() as i32;
+        self.wheel_remainder.0 -= x as f64;
+        self.wheel_remainder.1 -= y as f64;
+        if phase != scroll_phase::NONE && phase != scroll_phase::CHANGED || momentum == momentum_phase::END {
+            self.wheel_remainder = (0.0, 0.0);
+        }
+        if x != 0 {
+            Self::send(&[mouse(0, 0, x as u32, MOUSEEVENTF_HWHEEL)]);
+        }
+        if y != 0 {
+            Self::send(&[mouse(0, 0, y as u32, MOUSEEVENTF_WHEEL)]);
+        }
+    }
+    fn move_to_display(&mut self, rect: (i32, i32, i32, i32), x: f64, y: f64) -> POINT {
+        let (px, py) = super::display_pixel(rect.0, rect.1, rect.2, rect.3, x, y);
+        self.pointer = None;
+        // SAFETY: no arguments beyond metric indices.
+        let (left, top, width, height) = unsafe {
+            (
+                GetSystemMetrics(SM_XVIRTUALSCREEN),
+                GetSystemMetrics(SM_YVIRTUALSCREEN),
+                GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1),
+                GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1),
+            )
+        };
+        let move_flags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+        Self::send(&[mouse(absolute(px - left, width), absolute(py - top, height), 0, move_flags)]);
+        POINT { x: px, y: py }
+    }
+    fn display_event(&mut self, point: DisplayPoint, action: DisplayAction, wanted: u64) {
+        let rect = crate::display_windows::target_bounds(point.display_id);
+        match action {
+            DisplayAction::Focus => {
+                self.last_display_tap = None;
+                if let Some(r) = rect {
+                    self.move_to_display((r.left, r.top, r.right, r.bottom), point.x, point.y);
+                }
+            }
+            DisplayAction::Click(button, count) => {
+                let Some(r) = rect else {
+                    self.last_display_tap = None;
+                    return;
+                };
+                let bounds = (r.left, r.top, r.right, r.bottom);
+                let (x, y) = if button == MouseButton::Left && count > 1 {
+                    match self.last_display_tap.take() {
+                        Some((id, lx, ly)) if id == point.display_id => (lx, ly),
+                        _ => (point.x, point.y),
+                    }
+                } else if button == MouseButton::Left {
+                    self.last_display_tap = Some((point.display_id, point.x, point.y));
+                    (point.x, point.y)
+                } else {
+                    self.last_display_tap = None;
+                    (point.x, point.y)
+                };
+                self.move_to_display(bounds, x, y);
+                // The input engine posts click #1 immediately and click #2 with
+                // count = 2 (CGEvent click-state semantics). Windows expects one
+                // down/up pair per tap.
+                self.with_flags(wanted, || {
+                    Self::button(button, true);
+                    Self::button(button, false);
+                });
+            }
+            DisplayAction::Down => {
+                self.last_display_tap = None;
+                let Some(r) = rect else {
+                    return;
+                };
+                self.move_to_display((r.left, r.top, r.right, r.bottom), point.x, point.y);
+                self.display_dragging = true;
+                self.with_flags(wanted, || Self::button(MouseButton::Left, true));
+            }
+            DisplayAction::Drag => {
+                self.last_display_tap = None;
+                if let Some(r) = rect {
+                    self.move_to_display((r.left, r.top, r.right, r.bottom), point.x, point.y);
+                }
+            }
+            DisplayAction::Up => {
+                self.last_display_tap = None;
+                if let Some(r) = rect {
+                    self.move_to_display((r.left, r.top, r.right, r.bottom), point.x, point.y);
+                }
+                if std::mem::take(&mut self.display_dragging) {
+                    self.with_flags(wanted, || Self::button(MouseButton::Left, false));
+                }
+            }
+            DisplayAction::Scroll { dx, dy, phase } => {
+                self.last_display_tap = None;
+                if phase == scroll_phase::ENDED || phase == scroll_phase::CANCELLED {
+                    self.wheel_remainder = (0.0, 0.0);
+                    return;
+                }
+                let Some(r) = rect else {
+                    return;
+                };
+                let bounds = (r.left, r.top, r.right, r.bottom);
+                let target = if phase == scroll_phase::BEGAN {
+                    self.move_to_display(bounds, point.x, point.y)
+                } else {
+                    let (px, py) = super::display_pixel(bounds.0, bounds.1, bounds.2, bounds.3, point.x, point.y);
+                    POINT { x: px, y: py }
+                };
+                let scale = Self::pixel_scale(target).max(0.5);
+                let width = f64::from((bounds.2 - bounds.0).max(1)) / scale;
+                let height = f64::from((bounds.3 - bounds.1).max(1)) / scale;
+                self.scroll(dx * width, dy * height, phase, momentum_phase::NONE);
+            }
+            DisplayAction::Gesture { kind, phase, value } => {
+                self.last_display_tap = None;
+                if kind != GestureKind::Zoom {
+                    return;
+                }
+                if phase == scroll_phase::ENDED || phase == scroll_phase::CANCELLED {
+                    self.gesture(kind, phase, 0.0);
+                    return;
+                }
+                let Some(r) = rect else {
+                    return;
+                };
+                if phase == scroll_phase::BEGAN {
+                    self.move_to_display((r.left, r.top, r.right, r.bottom), point.x, point.y);
+                }
+                self.gesture(kind, phase, value);
+            }
+        }
+    }
 }
 fn keyboard(vk: u16, scan: u16, flags: u32) -> INPUT {
     INPUT {
@@ -410,42 +567,9 @@ impl EventSink for WindowsSink {
                 self.with_flags(0, || Self::send(&events));
             }
             Synth::Move { dx, dy, .. } => self.move_pointer(dx, dy),
-            Synth::Button { button, down, .. } => {
-                let (data, flag) = match (button, down) {
-                    (MouseButton::Left, true) => (0, MOUSEEVENTF_LEFTDOWN),
-                    (MouseButton::Left, false) => (0, MOUSEEVENTF_LEFTUP),
-                    (MouseButton::Right, true) => (0, MOUSEEVENTF_RIGHTDOWN),
-                    (MouseButton::Right, false) => (0, MOUSEEVENTF_RIGHTUP),
-                    (MouseButton::Middle, true) => (0, MOUSEEVENTF_MIDDLEDOWN),
-                    (MouseButton::Middle, false) => (0, MOUSEEVENTF_MIDDLEUP),
-                    (MouseButton::Back, true) => (1, MOUSEEVENTF_XDOWN),
-                    (MouseButton::Back, false) => (1, MOUSEEVENTF_XUP),
-                    (MouseButton::Forward, true) => (2, MOUSEEVENTF_XDOWN),
-                    (MouseButton::Forward, false) => (2, MOUSEEVENTF_XUP),
-                };
-                Self::send(&[mouse(0, 0, data, flag)]);
-            }
-            Synth::Scroll { dx, dy, phase, momentum, .. } => {
-                // Convert point deltas to high-resolution wheel units; retain
-                // fractions so very slow scrolling never disappears. Deltas
-                // follow macOS, where positive X scrolls left; a positive
-                // Windows horizontal wheel scrolls right.
-                self.wheel_remainder.0 -= dx * WHEEL_UNITS_PER_POINT;
-                self.wheel_remainder.1 += dy * WHEEL_UNITS_PER_POINT;
-                let x = self.wheel_remainder.0.trunc() as i32;
-                let y = self.wheel_remainder.1.trunc() as i32;
-                self.wheel_remainder.0 -= x as f64;
-                self.wheel_remainder.1 -= y as f64;
-                if phase != scroll_phase::NONE && phase != scroll_phase::CHANGED || momentum == momentum_phase::END {
-                    self.wheel_remainder = (0.0, 0.0);
-                }
-                if x != 0 {
-                    Self::send(&[mouse(0, 0, x as u32, MOUSEEVENTF_HWHEEL)]);
-                }
-                if y != 0 {
-                    Self::send(&[mouse(0, 0, y as u32, MOUSEEVENTF_WHEEL)]);
-                }
-            }
+            Synth::Button { button, down, .. } => Self::button(button, down),
+            Synth::Display { point, action, flags } => self.display_event(point, action, flags),
+            Synth::Scroll { dx, dy, phase, momentum, .. } => self.scroll(dx, dy, phase, momentum),
             Synth::Media { key, down } => Self::media(key, down),
             Synth::Gesture { kind, phase, value } => self.gesture(kind, phase, value),
             Synth::ToggleCapsLock => {

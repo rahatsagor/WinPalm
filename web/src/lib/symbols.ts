@@ -1,10 +1,10 @@
 import type { Component } from 'vue'
 import {
   Aperture, AppWindow, ArrowLeft, ArrowLeftToLine, ArrowRight, ArrowRightToLine, AtSign, Battery,
-  Bell, Bluetooth, Bookmark, Bot, Calendar, Camera, ChevronLeft, ChevronRight, CirclePlay, Clipboard,
-  Cloud, Code, Coffee, Copy, Download, EyeOff, FastForward, File, Film, Flame, Folder,
+  Bell, Bluetooth, BookOpen, Bookmark, Bot, Calendar, Camera, ChevronLeft, ChevronRight, CirclePlay, Clipboard,
+  Cloud, Code, Coffee, Copy, Download, EyeOff, FastForward, File, FileText, Film, Flame, Folder,
   Gamepad2, Globe, Grid2x2, Hash, Headphones, Heart, House, Image, Keyboard, Laptop, LayoutGrid,
-  Lightbulb, LightbulbOff, Link, ListOrdered, Lock, Mail, Maximize, MessageCircle, Mic, Minimize,
+  Lightbulb, LightbulbOff, Link, ListOrdered, Locate, Lock, Mail, Maximize, MessageCircle, Mic, Minimize,
   Monitor, MonitorOff, Moon, Mouse, MousePointerClick, Music, OctagonX, Phone, Plus, Power, Redo,
   RefreshCw, Repeat, Rewind, Rocket, RotateCw, Scan, ScanSearch, Scissors, Search, Settings,
   SkipBack, SkipForward, SlidersHorizontal, Smile, Sparkles, SquareTerminal, Star, Sun, SunDim,
@@ -16,7 +16,7 @@ import {
 export const SYMBOLS: Record<string, Component> = {
   'layout-grid': LayoutGrid, 'app-window': AppWindow, monitor: Monitor, 'grid-2x2': Grid2x2,
   'arrow-left-to-line': ArrowLeftToLine, 'arrow-right-to-line': ArrowRightToLine, repeat: Repeat,
-  maximize: Maximize, minimize: Minimize, x: X, 'eye-off': EyeOff, power: Power, search: Search,
+  maximize: Maximize, minimize: Minimize, x: X, 'eye-off': EyeOff, power: Power, search: Search, locate: Locate,
   smile: Smile, camera: Camera, scan: Scan, aperture: Aperture, 'octagon-x': OctagonX, lock: Lock,
   'monitor-off': MonitorOff, moon: Moon, undo: Undo, redo: Redo, copy: Copy, scissors: Scissors,
   clipboard: Clipboard, 'text-select': TextSelect, plus: Plus, 'chevron-right': ChevronRight,
@@ -29,8 +29,8 @@ export const SYMBOLS: Record<string, Component> = {
   link: Link, workflow: Workflow, 'mouse-pointer-click': MousePointerClick,
   'list-ordered': ListOrdered, timer: Timer, 'square-terminal': SquareTerminal, zap: Zap,
   star: Star, heart: Heart, house: House, mail: Mail, 'message-circle': MessageCircle,
-  calendar: Calendar, folder: Folder, file: File, terminal: Terminal, code: Code, globe: Globe,
-  bookmark: Bookmark, bell: Bell, mic: Mic, video: Video, phone: Phone, coffee: Coffee,
+  calendar: Calendar, folder: Folder, file: File, 'file-text': FileText, terminal: Terminal, code: Code, globe: Globe,
+  bookmark: Bookmark, 'book-open': BookOpen, bell: Bell, mic: Mic, video: Video, phone: Phone, coffee: Coffee,
   'gamepad-2': Gamepad2, headphones: Headphones, image: Image, film: Film, cloud: Cloud,
   download: Download, upload: Upload, 'refresh-cw': RefreshCw, settings: Settings,
   'sliders-horizontal': SlidersHorizontal, 'trash-2': Trash2, wifi: Wifi, bluetooth: Bluetooth,
@@ -39,5 +39,5 @@ export const SYMBOLS: Record<string, Component> = {
 }
 
 export function symbol(name: string | undefined): Component {
-  return (name && SYMBOLS[name]) || Zap
+  return (name && Object.hasOwn(SYMBOLS, name) && SYMBOLS[name]) || Zap
 }

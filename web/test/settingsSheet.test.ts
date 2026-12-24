@@ -1,4 +1,4 @@
-import { enableAutoUnmount, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import SettingsSheet from '../src/components/SettingsSheet.vue'
@@ -15,7 +15,7 @@ const button = (root: HTMLElement, text: string) =>
 
 async function select(label: string) {
   button(sheet(), label).click()
-  await nextTick()
+  await flushPromises()
 }
 
 beforeEach(() => {
@@ -35,6 +35,65 @@ afterEach(() => {
 })
 
 describe('phone settings', () => {
+  it('adds, reorders, renames and removes Quick Actions without running them or changing the shared Deck', async () => {
+    const deck = JSON.stringify(state.deck)
+    sheet().querySelector<HTMLButtonElement>('[aria-label="Quick Actions"]')!.click()
+    await flushPromises()
+    await vi.dynamicImportSettled()
+    const named = (name: string) => document.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`)!
+    button(sheet(), 'Add quick action').click()
+    await flushPromises()
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"][aria-label="New action"]')!
+    button(dialog, 'Run automation').click()
+    await flushPromises()
+    expect(button(dialog, 'Save').disabled).toBe(true)
+    button(dialog, 'Media & sound').click()
+    await flushPromises()
+    button(dialog, 'Volume Up').click()
+    await flushPromises()
+    const label = dialog.querySelector('input')!
+    label.value = ' Louder '
+    label.dispatchEvent(new Event('input', { bubbles: true }))
+    button(dialog, 'Save').click()
+    await flushPromises()
+    expect(settings.quickActions.at(-1)).toEqual({ label: 'Louder', action: { kind: 'media', key: 'volumeUp' } })
+    expect(panel().textContent).not.toContain('Add quick action')
+    named('Move Louder up').click()
+    await nextTick()
+    expect(settings.quickActions.at(-2)?.label).toBe('Louder')
+    named('Edit Louder').click()
+    await nextTick()
+    button(document.body, 'Mute').click()
+    await nextTick()
+    document.querySelector<HTMLButtonElement>('[aria-label="Edit action"] [aria-label="Close"]')!.click()
+    await nextTick()
+    expect(settings.quickActions.at(-2)?.action).toEqual({ kind: 'media', key: 'volumeUp' })
+    named('Edit Copy').click()
+    await nextTick()
+    named('Remove quick action').click()
+    await nextTick()
+    sheet().querySelector<HTMLButtonElement>('[aria-label="Quick Actions"]')!.click()
+    await nextTick()
+    expect(settings.showQuickActions).toBe(false)
+    expect(settings.quickActions.map((item) => item.action.kind === 'system' ? item.action.name : item.action.kind === 'media' ? item.action.key : '')).toEqual(['paste', 'undo', 'volumeUp', 'spotlight'])
+    expect(JSON.stringify(state.deck)).toBe(deck)
+  })
+
+  it('does not overwrite a replacement shortcut if settings changed with an editor open', async () => {
+    settings.showQuickActions = true
+    document.body.innerHTML = ''
+    mount(SettingsSheet, { attachTo: document.body })
+    await flushPromises()
+    await vi.dynamicImportSettled()
+    document.querySelector<HTMLButtonElement>('button[aria-label="Edit Copy"]')!.click()
+    await nextTick()
+    settings.quickActions = [{ label: 'Next', action: { kind: 'media', key: 'next' } }]
+    await nextTick()
+    expect(button(document.body, 'Save').disabled).toBe(true)
+    expect(document.querySelector('[aria-label="Remove quick action"]')).toBeNull()
+    expect(settings.quickActions[0]?.label).toBe('Next')
+  })
+
   it('shows connection facts and opens every feature tab without legacy advanced toggles', async () => {
     expect(sheet().querySelector('section.card')?.textContent).toContain('Studio PC')
     expect(sheet().querySelector('section.card')?.textContent).toContain('WinPalm 0.3.2 · Connected · 7 ms')
@@ -51,10 +110,12 @@ describe('phone settings', () => {
     expect(panel().querySelector('[aria-label="Sticky shortcut modifiers"]')).not.toBeNull()
     expect(panel().querySelector('[aria-label="Send text as"]')).not.toBeNull()
     await select('Display')
+    await vi.dynamicImportSettled()
+    await flushPromises()
     const hd = Array.from(panel().querySelectorAll('button')).find((element) => element.textContent?.includes('HD text'))
     expect(hd?.disabled).toBe(true)
     state.features.displayOriginal = true
-    await nextTick()
+    await flushPromises()
     hd?.click()
     expect(settings.displayQuality).toBe('original')
     await select('Deck')
@@ -73,13 +134,13 @@ describe('phone settings', () => {
     expect(panelText()).toContain('Enable local voice typing')
 
     state.features.voice = true
-    await nextTick()
+    await flushPromises()
     expect(panelText()).toContain('Phone setup → Encrypted HTTPS & Voice Typing')
     expect(panelText()).not.toContain('Enable local voice typing')
 
     state.features.secure = true
     state.features.voice = false
-    await nextTick()
+    await flushPromises()
     expect(hostCard().textContent).toContain('Encrypted')
     expect(hostCard().textContent).not.toContain('Not encrypted')
     expect(hostCard().textContent).not.toContain('Others on this Wi-Fi')
@@ -99,30 +160,37 @@ describe('phone settings', () => {
     const first = button(sheet(), 'Trackpad')
     first.focus()
     first.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }))
-    await nextTick()
+    await flushPromises()
     expect(document.activeElement).toBe(button(sheet(), 'Gestures'))
     expect(document.activeElement?.getAttribute('aria-selected')).toBe('true')
     const swipe = Array.from(panel().querySelectorAll('button')).find((element) => element.textContent?.includes('Swipe up'))!
     swipe.focus()
     swipe.click()
-    await nextTick()
+    await flushPromises()
     const editor = document.querySelector<HTMLElement>('[role="dialog"][aria-label="Three-finger swipe up"]')!
     for (const kind of ['Run automation', 'Mouse click', 'Sequence', 'Wait']) expect(button(editor, kind)).toBeDefined()
     expect(button(editor, 'PowerShell command')).toBeUndefined()
     state.features.shell = true
-    await nextTick()
+    await flushPromises()
     expect(button(editor, 'PowerShell command')).toBeDefined()
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))
-    await nextTick()
+    await flushPromises()
     expect(editor.isConnected).toBe(false)
     expect(document.activeElement).toBe(swipe)
     expect(sheet().isConnected).toBe(true)
   })
 
+  it('omits latency until measured on the current connection', async () => {
+    state.latency = null
+    await nextTick()
+    expect(sheet().querySelector('section.card')?.textContent).toContain('WinPalm 0.3.2 · Connected')
+    expect(sheet().querySelector('section.card')?.textContent).not.toContain('Connected ·')
+  })
+
   it('keeps device backup retry below the feature panel during a reconnect', async () => {
     settingsBackup.error = 'Could not save.'
     state.status = 'reconnecting'
-    await nextTick()
+    await flushPromises()
     const retry = button(sheet(), 'Retry saving to the PC')
     expect(retry.disabled).toBe(true)
     expect(panel().contains(retry)).toBe(false)

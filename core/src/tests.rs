@@ -36,6 +36,10 @@ struct MockDelegate {
     slow_stale_apps: std::sync::atomic::AtomicBool,
     /// The clipboard takes a while to accept pasted text.
     slow_paste: std::sync::atomic::AtomicBool,
+    natives: Mutex<Vec<NativeCommand>>,
+    window_moves_enabled: std::sync::atomic::AtomicBool,
+    window_moves: Mutex<Vec<(String, String)>>,
+    move_error: Mutex<Option<String>>,
 }
 
 impl MockDelegate {
@@ -76,11 +80,31 @@ impl HostDelegate for MockDelegate {
         self.opened.lock().unwrap().push(id);
         !self.app_failure.swap(false, std::sync::atomic::Ordering::SeqCst)
     }
+    fn supports_window_moves(&self) -> bool {
+        self.window_moves_enabled.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    fn window_displays(&self, app_id: Option<String>) -> crate::api::WindowDisplayList {
+        crate::api::WindowDisplayList {
+            displays: vec![crate::protocol::DisplayInfo {
+                id: "monitor-2".into(),
+                name: "External".into(),
+                width: 1920,
+                height: 1080,
+                main: false,
+            }],
+            current_display_id: app_id.map(|_| "monitor-1".into()),
+        }
+    }
+    fn move_window(&self, _: u64, app_id: String, display_id: String) -> Option<String> {
+        self.window_moves.lock().unwrap().push((app_id, display_id));
+        self.move_error.lock().unwrap().take()
+    }
     fn open_url(&self, url: String) -> bool {
         self.call(format!("url {url}"));
         true
     }
-    fn native(&self, _command: NativeCommand) -> bool {
+    fn native(&self, command: NativeCommand) -> bool {
+        self.natives.lock().unwrap().push(command);
         true
     }
     fn automation_command(&self, _name: String) -> Option<String> {
@@ -2184,5 +2208,349 @@ fn repeated_display_list_requests_share_one_answer_instead_of_failing() {
         };
         assert_eq!(repeated["id"], 3);
         assert_eq!(repeated["displays"][0]["id"], "monitor", "a repeated request must never hide the displays");
+    });
+}
+
+#[test]
+fn input_event_marker_is_wplm() {
+    assert_eq!(crate::input_event_marker(), 0x5750_4c4d);
+}
+
+#[test]
+fn active_app_is_sent_only_to_devices_that_follow_it() {
+    let f = fixture();
+    f.host.set_pin_shown(true);
+    f.rt.block_on(async {
+        let mut follower = connect(f.port).await;
+        send(&mut follower, hello("follower", json!({"method":"pin","pin":f.host.pairing_info().pin}))).await;
+        let _ = recv_kind(&mut follower, "welcome").await;
+        let mut other = connect(f.port).await;
+        send(&mut other, hello("other", json!({"method":"pin","pin":f.host.pairing_info().pin}))).await;
+        let _ = recv_kind(&mut other, "welcome").await;
+
+        f.host.set_active_app(Some("builtin:notepad".into()));
+        send(&mut follower, json!({"t":"followActiveApp","enabled":true})).await;
+        let active = recv_kind(&mut follower, "activeApp").await;
+        assert_eq!(active["appId"], "builtin:notepad");
+
+        f.host.set_active_app(Some("builtin:explorer".into()));
+        let active = recv_kind(&mut follower, "activeApp").await;
+        assert_eq!(active["appId"], "builtin:explorer");
+
+        send(&mut other, json!({"t":"ping","id":7})).await;
+        let pong = recv(&mut other).await;
+        assert_eq!(pong["t"], "pong", "non-followers must not receive activeApp updates");
+    });
+}
+
+#[test]
+fn finding_the_pointer_needs_no_viewing_lease_and_never_posts_input() {
+    let f = fixture();
+    f.host.set_pin_shown(true);
+    f.rt.block_on(async {
+        let mut ws = connect(f.port).await;
+        send(&mut ws, hello("locator", json!({"method":"pin","pin":f.host.pairing_info().pin}))).await;
+        let welcome = recv_kind(&mut ws, "welcome").await;
+        assert_eq!(welcome["features"]["findPointer"], true);
+
+        send(&mut ws, json!({"t":"action","id":1,"action":{"kind":"system","name":"findPointer"}})).await;
+        let result = recv_kind(&mut ws, "actionResult").await;
+        assert_eq!(result["ok"], true);
+        assert_eq!(*f.delegate.natives.lock().unwrap(), [NativeCommand::FindPointer]);
+        assert!(f.delegate.posted.0.lock().unwrap().is_empty());
+    });
+}
+
+#[test]
+fn app_windows_can_move_without_screen_access_and_obey_pause() {
+    let f = fixture();
+    f.delegate.window_moves_enabled.store(true, std::sync::atomic::Ordering::SeqCst);
+    f.host.set_pin_shown(true);
+    f.rt.block_on(async {
+        let mut ws = connect(f.port).await;
+        send(&mut ws, hello("mover", json!({"method":"pin","pin":f.host.pairing_info().pin}))).await;
+        let welcome = recv_kind(&mut ws, "welcome").await;
+        assert_eq!(welcome["features"]["windowMoves"], true);
+        assert_eq!(welcome["features"]["display"], false);
+
+        send(&mut ws, json!({"t":"windowDisplays","id":10,"appId":"builtin:notepad"})).await;
+        let list = recv_kind(&mut ws, "windowDisplays").await;
+        assert_eq!(list["id"], 10);
+        assert_eq!(list["currentDisplayId"], "monitor-1");
+        assert_eq!(list["displays"][0]["id"], "monitor-2");
+
+        send(&mut ws, json!({"t":"moveWindow","id":11,"appId":"builtin:notepad","displayId":"monitor-2"})).await;
+        let moved = recv_kind(&mut ws, "actionResult").await;
+        assert_eq!(moved["ok"], true);
+        assert_eq!(*f.delegate.window_moves.lock().unwrap(), [("builtin:notepad".into(), "monitor-2".into())]);
+
+        f.host.set_paused(true);
+        send(&mut ws, json!({"t":"moveWindow","id":12,"appId":"builtin:notepad","displayId":"monitor-2"})).await;
+        let refused = recv_kind(&mut ws, "actionResult").await;
+        assert_eq!(refused["ok"], false);
+    });
+}
+
+#[test]
+fn names_new_home_screen_installations_after_the_current_pc() {
+    let f = fixture();
+    let manifest_path = std::path::Path::new(&f.config.web_root).join("manifest.webmanifest");
+    std::fs::write(&manifest_path, r#"{"name":"WinPalm","short_name":"WinPalm","id":"/","start_url":"/"}"#).unwrap();
+    f.host.set_pin_shown(true);
+    let port = f.port;
+    f.rt.block_on(async {
+        let get = |path: &'static str| async move {
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            let req = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+            stream.write_all(req.as_bytes()).await.unwrap();
+            let mut buf = String::new();
+            stream.read_to_string(&mut buf).await.unwrap();
+            buf
+        };
+
+        for (index, (name, label)) in [
+            ("Studio PC", "Studio PC"),
+            ("Rahat's Gaming Workstation", "Rah…kstation"),
+            ("Cafe\u{301} Editing Desktop", "Caf…Desktop"),
+            ("Ca\u{301}fe\u{301} Editing Desktop", "Ca\u{301}f…Desktop"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut config = f.config.clone();
+            config.computer_name = name.into();
+            f.host.update_config(config);
+
+            let response = get("/manifest.webmanifest").await;
+            let manifest: Value = serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert_eq!(manifest["name"], format!("{label} · WinPalm"));
+            assert_eq!(manifest["short_name"], label);
+
+            let info = get("/api/info").await;
+            let info: Value = serde_json::from_str(info.split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert_eq!(info["name"], name);
+            assert_eq!(info["homeScreenName"], label);
+
+            let mut ws = connect(port).await;
+            send(&mut ws, hello(&format!("pc-label-{index}"), json!({"method":"pin","pin":f.host.pairing_info().pin})))
+                .await;
+            let welcome = recv_kind(&mut ws, "welcome").await;
+            assert_eq!(welcome["host"]["name"], name);
+            assert_eq!(welcome["host"]["homeScreenName"], label);
+        }
+    });
+}
+
+#[test]
+fn serves_gzip_web_assets_only_when_accepted() {
+    let f = fixture();
+    let asset = std::path::Path::new(&f.config.web_root).join("app.js");
+    std::fs::write(&asset, b"console.log('winpalm');").unwrap();
+    std::fs::write(std::path::Path::new(&f.config.web_root).join("app.js.gz"), b"FAKEGZ").unwrap();
+    let port = f.port;
+    f.rt.block_on(async {
+        let request = |path: &'static str, accept: &'static str| async move {
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            let req = format!(
+                "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept-Encoding: {accept}\r\nConnection: close\r\n\r\n"
+            );
+            stream.write_all(req.as_bytes()).await.unwrap();
+            let mut buf = Vec::new();
+            stream.read_to_end(&mut buf).await.unwrap();
+            buf
+        };
+
+        let plain = String::from_utf8(request("/app.js", "identity").await).unwrap();
+        assert!(plain.contains("Vary: Accept-Encoding"));
+        assert!(!plain.contains("Content-Encoding: gzip"));
+        assert!(plain.ends_with("console.log('winpalm');"));
+
+        let gzipped = String::from_utf8(request("/app.js", "gzip").await).unwrap();
+        assert!(gzipped.contains("Content-Encoding: gzip"));
+        assert!(gzipped.contains("Vary: Accept-Encoding"));
+        assert!(gzipped.ends_with("FAKEGZ"));
+
+        let direct_gz = String::from_utf8(request("/app.js.gz", "gzip").await).unwrap();
+        assert!(direct_gz.starts_with("HTTP/1.1 404 "));
+    });
+}
+
+#[test]
+fn stopping_the_host_tells_a_phone_waiting_for_approval() {
+    let f = fixture();
+    let mut ws = f.rt.block_on(async {
+        let mut ws = connect(f.port).await;
+        send(&mut ws, hello("waiter", json!({"method":"approve"}))).await;
+        let _ = recv_kind(&mut ws, "pending").await;
+        ws
+    });
+    f.host.stop();
+    f.rt.block_on(async {
+        let bye = recv_kind(&mut ws, "bye").await;
+        assert_eq!(bye["reason"], "The PC stopped sharing.");
+        assert_eq!(bye["reconnect"], true);
+    });
+}
+
+#[test]
+fn deck_summary_counts_pages_and_buttons_without_serializing_json() {
+    let f = fixture();
+    let default_deck = crate::deck::Deck::default();
+    let summary = f.host.deck_summary();
+    assert_eq!(summary.pages as usize, default_deck.pages.len());
+    assert_eq!(summary.buttons as usize, default_deck.pages.iter().map(|p| p.tiles.len()).sum::<usize>());
+}
+
+#[test]
+fn oversized_decks_are_refused_on_import_and_phone_saves() {
+    let f = fixture();
+    f.host.set_pin_shown(true);
+    f.rt.block_on(async {
+        let mut ws = connect(f.port).await;
+        send(&mut ws, hello("deck-limit", json!({"method":"pin","pin":f.host.pairing_info().pin}))).await;
+        let welcome = recv_kind(&mut ws, "welcome").await;
+
+        let mut deck = crate::deck::Deck::default();
+        let target = crate::deck::MAX_DECK_BYTES + 128;
+        let mut pages_added = 0;
+        let mut approx = serde_json::to_string(&deck).unwrap().len();
+        let mut tile_index = 0;
+        while approx < target {
+            let mut tiles = Vec::new();
+            for _ in 0..60 {
+                if approx >= target {
+                    break;
+                }
+                let chunk = (target - approx).clamp(1, 3000);
+                tiles.push(crate::deck::Tile {
+                    id: format!("t-big-{tile_index}"),
+                    label: "Big".into(),
+                    icon: None,
+                    color: None,
+                    action: crate::protocol::Action::Text { text: "a".repeat(chunk), enter: false },
+                });
+                approx += chunk + 90;
+                tile_index += 1;
+            }
+            deck.pages.push(crate::deck::DeckPage {
+                id: format!("p-big-{pages_added}"),
+                name: format!("Big Page {pages_added}"),
+                columns: 4,
+                app_id: None,
+                tiles,
+            });
+            pages_added += 1;
+        }
+        // Adjust final tile text length to sit strictly between MAX_DECK_BYTES and MAX_MESSAGE.
+        let raw_len = serde_json::to_string(&deck).unwrap().len();
+        let last = deck.pages.last_mut().unwrap().tiles.last_mut().unwrap();
+        if let crate::protocol::Action::Text { text, .. } = &mut last.action {
+            if raw_len < target {
+                text.push_str(&"a".repeat(target - raw_len));
+            } else if raw_len > target {
+                text.truncate(text.len().saturating_sub(raw_len - target));
+            }
+        }
+        let raw = serde_json::to_string(&deck).unwrap();
+        assert!(
+            raw.len() > crate::deck::MAX_DECK_BYTES && raw.len() < crate::server::MAX_MESSAGE - 256,
+            "raw.len()={}",
+            raw.len()
+        );
+        assert!(deck.check_size().is_err());
+
+        let err = f.host.set_deck_json(raw).unwrap_err();
+        assert!(err.to_string().contains("too large"), "{err}");
+
+        send(&mut ws, json!({"t":"deckSave","id":1,"deck":deck,"revision":welcome["deckRevision"]})).await;
+        let refused = recv_kind(&mut ws, "deckSaved").await;
+        assert_eq!(refused["ok"], false);
+        assert!(refused["message"].as_str().unwrap_or_default().contains("too large"), "{refused}");
+
+        let mut compact = deck;
+        compact.pages.truncate(compact.pages.len() - pages_added + 1);
+        assert!(compact.check_size().is_ok());
+        f.host.set_deck_json(serde_json::to_string(&compact).unwrap()).unwrap();
+    });
+}
+
+#[test]
+fn display_start_during_a_list_refresh_keeps_the_displays_already_offered() {
+    let f = fixture();
+    let mut config = f.config.clone();
+    config.display_enabled = true;
+    f.host.update_config(config);
+    f.host.set_pin_shown(true);
+    f.rt.block_on(async {
+        let mut ws = connect(f.port).await;
+        send(&mut ws, hello("display-refresh", json!({"method":"pin","pin":f.host.pairing_info().pin}))).await;
+        let _ = recv_kind(&mut ws, "welcome").await;
+        f.host.set_display_allowed("display-refresh".into(), true);
+        recv_kind(&mut ws, "displayAccess").await;
+        let session = f.host.connected_devices()[0].session;
+        let lists = |f: &Fixture| {
+            f.delegate
+                .display_commands
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(_, c)| matches!(c, DisplayCommand::List { .. }))
+                .count()
+        };
+
+        send(&mut ws, json!({"t":"displays","id":1})).await;
+        send(&mut ws, json!({"t":"ping","id":1})).await;
+        recv_kind(&mut ws, "pong").await;
+        assert_eq!(lists(&f), 1);
+        let display = crate::protocol::DisplayInfo {
+            id: "monitor-1".into(),
+            name: "Main".into(),
+            width: 1920,
+            height: 1080,
+            main: true,
+        };
+        f.host.display_sources(session, 1, vec![display], None);
+        let _ = recv_kind(&mut ws, "displays").await;
+
+        // Start a second refresh and immediately request displayStart before it finishes.
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        send(&mut ws, json!({"t":"displays","id":2})).await;
+        send(&mut ws, json!({"t":"ping","id":2})).await;
+        recv_kind(&mut ws, "pong").await;
+        assert_eq!(lists(&f), 2);
+        let sdp = "v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 108\r\n";
+        send(&mut ws, json!({"t":"displayStart","id":9,"displayId":"monitor-1","quality":"auto","sdp":sdp})).await;
+        let reply = recv_kind(&mut ws, "displayState").await;
+        assert_eq!(reply["state"], "connecting", "expected listed monitor-1 to start connecting: {reply}");
+        send(&mut ws, json!({"t":"displayStop","id":9})).await;
+        let _ = recv_kind(&mut ws, "displayState").await;
+        send(&mut ws, json!({"t":"displayStart","id":10,"displayId":"monitor-unknown","quality":"auto","sdp":sdp}))
+            .await;
+        let reply = recv_kind(&mut ws, "displayState").await;
+        assert_eq!(reply["id"], 10);
+        assert_eq!(reply["message"], "Refresh the display list and select an available display.");
+    });
+}
+
+#[test]
+fn unreadable_deck_save_returns_deck_saved_error_and_uppercase_gz_is_404() {
+    let f = fixture();
+    let code = f.host.pairing_info().link.split("#pair=").nth(1).unwrap().to_string();
+    f.rt.block_on(async {
+        let mut ws = connect(f.port).await;
+        send(&mut ws, hello("unreadable-deck", json!({"method": "pair", "code": code}))).await;
+        let _ = recv_kind(&mut ws, "welcome").await;
+        send(&mut ws, json!({"t": "deckSave", "id": 42, "deck": "not-an-object"})).await;
+        let reply = recv_kind(&mut ws, "deckSaved").await;
+        assert_eq!(reply["id"], 42);
+        assert_eq!(reply["ok"], false);
+        assert!(reply["message"].as_str().is_some_and(|m| !m.is_empty()));
+
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", f.port)).await.unwrap();
+        stream.write_all(b"GET /index.html.GZ HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").await.unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).await.unwrap();
+        assert!(response.starts_with("HTTP/1.1 404"), "unexpected response: {response}");
     });
 }

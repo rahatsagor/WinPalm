@@ -9,10 +9,55 @@ internal static class Win32
   [DllImport("user32.dll")] internal static extern bool EnumWindows(EnumWindowsProc callback, nint data);
   [DllImport("user32.dll")] internal static extern bool IsWindowVisible(nint window);
   [DllImport("user32.dll")] internal static extern bool IsIconic(nint window);
+  [DllImport("user32.dll")] internal static extern bool IsZoomed(nint window);
   [DllImport("user32.dll")] internal static extern nint GetForegroundWindow();
+  [DllImport("user32.dll")] internal static extern nuint GetMessageExtraInfo();
   [DllImport("user32.dll")] internal static extern uint GetWindowThreadProcessId(nint window, out uint pid);
   [DllImport("user32.dll")] internal static extern bool SetForegroundWindow(nint window);
+  [DllImport("user32.dll")] internal static extern bool ShowWindow(nint window, int command);
   [DllImport("user32.dll")] internal static extern bool ShowWindowAsync(nint window, int command);
+  [DllImport("user32.dll")] internal static extern bool GetWindowRect(nint window, out Rect rect);
+  [DllImport("user32.dll")] internal static extern bool SetWindowPos(nint window, nint insertAfter, int x, int y, int width, int height, uint flags);
+  [DllImport("user32.dll")] internal static extern nint GetAncestor(nint window, uint flags);
+  [DllImport("user32.dll")] internal static extern bool IsHungAppWindow(nint window);
+  [StructLayout(LayoutKind.Sequential)] internal struct PointI { internal int X, Y; }
+  [DllImport("user32.dll")] private static extern nint MonitorFromPoint(PointI point, uint flags);
+  [DllImport("shcore.dll")] private static extern int GetDpiForMonitor(nint monitor, int dpiType, out uint dpiX, out uint dpiY);
+  internal static float DpiScaleAt(Point point)
+  {
+    try
+    {
+      var monitor = MonitorFromPoint(new PointI { X = point.X, Y = point.Y }, 2); // MONITOR_DEFAULTTONEAREST
+      if (monitor != 0 && GetDpiForMonitor(monitor, 0, out var x, out _) >= 0 && x is >= 48 and <= 960)
+        return x / 96f;
+    }
+    catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoundException) { }
+    return 1f;
+  }
+  internal delegate bool MonitorEnumProc(nint monitor, nint hdc, nint rect, nint data);
+  [DllImport("user32.dll")] internal static extern bool EnumDisplayMonitors(nint hdc, nint clip, MonitorEnumProc callback, nint data);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] internal static extern bool GetMonitorInfoW(nint monitor, ref MonitorInfoEx info);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] internal static extern bool EnumDisplayDevicesW(string? device, uint index, ref DisplayDevice displayDevice, uint flags);
+  [StructLayout(LayoutKind.Sequential)] internal struct Rect { internal int Left, Top, Right, Bottom; }
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  internal struct MonitorInfoEx
+  {
+    internal int Size;
+    internal Rect Monitor;
+    internal Rect Work;
+    internal uint Flags;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] internal string DeviceName;
+  }
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  internal struct DisplayDevice
+  {
+    internal int Size;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] internal string DeviceName;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] internal string DeviceString;
+    internal uint StateFlags;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] internal string DeviceID;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] internal string DeviceKey;
+  }
   [DllImport("user32.dll")] internal static extern bool PostMessageW(nint window, uint message, nint wParam, nint lParam);
   [DllImport("user32.dll")] internal static extern nint SendMessageW(nint window, uint message, nint wParam, nint lParam);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] internal static extern int GetWindowTextW(nint window, StringBuilder text, int length);
@@ -61,7 +106,7 @@ internal static class Win32
   {
     if (IsIconic(window)) ShowWindowAsync(window, 9);
     if (SetForegroundWindow(window)) return true;
-    Input[] nudge = [new() { Type = 0 }];
+    Input[] nudge = [new() { Type = 0, Data = new() { Mouse = new() { Extra = (nuint)InputOrigin.Marker } } }];
     SendInput(1, nudge, Marshal.SizeOf<Input>());
     return SetForegroundWindow(window);
   }
@@ -86,7 +131,8 @@ internal static class Win32
   }
   internal static bool Key(ushort key)
   {
-    Input[] keys = [new() { Type = 1, Data = new() { Keyboard = new() { Key = key } } }, new() { Type = 1, Data = new() { Keyboard = new() { Key = key, Flags = 2 } } }];
+    var extra = (nuint)InputOrigin.Marker;
+    Input[] keys = [new() { Type = 1, Data = new() { Keyboard = new() { Key = key, Extra = extra } } }, new() { Type = 1, Data = new() { Keyboard = new() { Key = key, Flags = 2, Extra = extra } } }];
     return SendInput(2, keys, Marshal.SizeOf<Input>()) == 2;
   }
   [DllImport("user32.dll")] internal static extern bool RegisterHotKey(nint hwnd, int id, uint modifiers, uint key);

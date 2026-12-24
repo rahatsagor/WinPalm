@@ -20,6 +20,7 @@ internal sealed class MainWindow : Form
   private bool connectHttps;
   private bool quitting;
   private bool modalOpen;
+  private bool deckRefreshPending;
   private nint displayPowerNotification;
   private string lastDevicesDigest = "";
 
@@ -244,14 +245,29 @@ internal sealed class MainWindow : Form
   {
     modalOpen = true;
     try { return dialogCall(); }
-    finally { modalOpen = false; }
+    finally
+    {
+      modalOpen = false;
+      FlushPendingDeckRefresh();
+    }
   }
 
   private void ShowModal(Action dialogCall)
   {
     modalOpen = true;
     try { dialogCall(); }
-    finally { modalOpen = false; }
+    finally
+    {
+      modalOpen = false;
+      FlushPendingDeckRefresh();
+    }
+  }
+
+  private void FlushPendingDeckRefresh()
+  {
+    if (!deckRefreshPending || section != "Deck" || IsDisposed) return;
+    deckRefreshPending = false;
+    Navigate("Deck");
   }
 
   private void Save()
@@ -259,6 +275,38 @@ internal sealed class MainWindow : Form
     host.Preferences.Save();
     host.Services.Update(host.Preferences);
     CoreBridge.Call(new { op = "config", config = host.Services.Config() });
+  }
+
+  internal void DeckChanged()
+  {
+    if (section != "Deck" || IsDisposed) return;
+    if (modalOpen) deckRefreshPending = true;
+    else Navigate("Deck");
+  }
+
+  private void GuardEnable(bool next, SettingToggleRow? row, Action apply)
+  {
+    if (next && !host.AllowsGrant())
+    {
+      row?.SetChecked(false);
+      return;
+    }
+    apply();
+  }
+
+  private void SaveToggle(Action<bool> apply, bool previous, bool next, SettingToggleRow? row)
+  {
+    Action(() =>
+    {
+      apply(next);
+      try { Save(); }
+      catch
+      {
+        apply(previous);
+        row?.SetChecked(previous);
+        throw;
+      }
+    });
   }
 
   private void BuildConnect()
@@ -440,7 +488,7 @@ internal sealed class MainWindow : Form
       "Allow screen mirroring",
       "Enable the phone's Display tab. Each device also needs its own screen access grant in Devices. The PC and display stay awake during a live view.",
       host.Preferences.DisplayEnabled,
-      value => Action(() => host.SetDisplayEnabled(value)),
+      value => GuardEnable(value, displayToggle, () => Action(() => host.SetDisplayEnabled(value))),
       IconKind.Connect,
       BadgeTone.Accent);
     displayCard.AddRow(displayToggle, dividerAbove: false);
@@ -575,6 +623,18 @@ internal sealed class MainWindow : Form
     };
     page.AddBlock(new PageHeader("Devices", "Inspect active sessions and manage paired phones trusted by this PC.", refreshBtn));
 
+    var approvalsCard = new SurfaceCard("Approvals", "Control whether paired devices may approve requests or turn on sensitive features.");
+    SettingToggleRow? deviceApprovalsToggle = null;
+    deviceApprovalsToggle = new SettingToggleRow(
+      "Let paired devices approve requests",
+      "Paired devices can then use their trackpad and keyboard to approve pairing and screen-mirroring requests, and to turn on screen mirroring, PowerShell commands, PIN pairing, pairing requests, or connections through a proxy. Leave this off unless every paired device is yours. Turning it on needs this PC's own trackpad, mouse, or keyboard.",
+      host.Preferences.AllowDeviceApprovals,
+      value => GuardEnable(value, deviceApprovalsToggle, () => SaveToggle(v => host.Preferences.AllowDeviceApprovals = v, host.Preferences.AllowDeviceApprovals, value, deviceApprovalsToggle)),
+      IconKind.Shield,
+      BadgeTone.Warning);
+    approvalsCard.AddRow(deviceApprovalsToggle, dividerAbove: false);
+    page.AddBlock(approvalsCard);
+
     if (host.Snapshot.ValueKind != JsonValueKind.Object) return;
     var connected = host.Snapshot.GetProperty("connected").EnumerateArray().ToArray();
     var devices = host.Snapshot.GetProperty("trusted").EnumerateArray().ToArray();
@@ -620,12 +680,16 @@ internal sealed class MainWindow : Form
           null,
           disconnectBtn), dividerAbove: i > 0);
         if (!session.GetProperty("remembered").GetBoolean())
-          activeCard.AddRow(new SettingToggleRow(
+        {
+          SettingToggleRow? sessionDisplayToggle = null;
+          sessionDisplayToggle = new SettingToggleRow(
             "Allow screen mirroring",
             "Screen access for this temporary connection only.",
             session.GetProperty("displayAllowed").GetBoolean(),
-            allowed => Action(() => { CoreBridge.Call(new { op = "sessionDisplayAllowed", id = sessionId, allowed }); host.RefreshSoon(); }),
-            IconKind.Shield, BadgeTone.Neutral));
+            allowed => GuardEnable(allowed, sessionDisplayToggle, () => Action(() => { CoreBridge.Call(new { op = "sessionDisplayAllowed", id = sessionId, allowed }); host.RefreshSoon(); })),
+            IconKind.Shield, BadgeTone.Neutral);
+          activeCard.AddRow(sessionDisplayToggle);
+        }
       }
     }
     page.AddBlock(activeCard);
@@ -698,12 +762,14 @@ internal sealed class MainWindow : Form
           null,
           renameBtn,
           removeBtn), dividerAbove: i > 0);
-        trustedCard.AddRow(new SettingToggleRow(
+        SettingToggleRow? deviceDisplayToggle = null;
+        deviceDisplayToggle = new SettingToggleRow(
           "Allow screen mirroring",
           $"Let {name} view one monitor when screen mirroring is enabled in General.",
           device.GetProperty("displayAllowed").GetBoolean(),
-          allowed => Action(() => { CoreBridge.Call(new { op = "displayAllowed", deviceId = id, allowed }); host.RefreshSoon(); }),
-          IconKind.Shield, BadgeTone.Neutral));
+          allowed => GuardEnable(allowed, deviceDisplayToggle, () => Action(() => { CoreBridge.Call(new { op = "displayAllowed", deviceId = id, allowed }); host.RefreshSoon(); })),
+          IconKind.Shield, BadgeTone.Neutral);
+        trustedCard.AddRow(deviceDisplayToggle);
       }
     }
     page.AddBlock(trustedCard, 0);
@@ -715,10 +781,11 @@ internal sealed class MainWindow : Form
 
     var deck = CoreBridge.Call(new { op = "deck" });
     var pages = deck.GetProperty("pages").EnumerateArray().ToArray();
+    var pageCount = pages.Length;
     var totalTiles = pages.Sum(p => p.GetProperty("tiles").GetArrayLength());
 
     var pagesCard = new SurfaceCard(
-      $"{pages.Length} {(pages.Length == 1 ? "Page" : "Pages")} · {totalTiles} {(totalTiles == 1 ? "Button" : "Buttons")}",
+      $"{pageCount} {(pageCount == 1 ? "Page" : "Pages")} · {totalTiles} {(totalTiles == 1 ? "Button" : "Buttons")}",
       "Current shared Deck layout synced with connected devices.");
 
     if (pages.Length == 0)
@@ -747,18 +814,19 @@ internal sealed class MainWindow : Form
     {
       using var dialog = new SaveFileDialog { Filter = "WinPalm deck (*.json)|*.json", FileName = "WinPalm-deck.json" };
       if (ShowModal(() => dialog.ShowDialog(this)) == DialogResult.OK)
-        File.WriteAllText(dialog.FileName, CoreBridge.Call(new { op = "deck" }).GetRawText());
+        File.WriteAllText(dialog.FileName, CoreBridge.Call(new { op = "deckJson" }).GetString() ?? "{}");
     }), ButtonTone.Secondary, IconKind.Folder, compact: true);
 
     var importBtn = new PalmButton("Import deck…", () => Action(() =>
     {
       using var dialog = new OpenFileDialog { Filter = "WinPalm deck (*.json)|*.json" };
       if (ShowModal(() => dialog.ShowDialog(this)) != DialogResult.OK) return;
-      if (new FileInfo(dialog.FileName).Length > 1_048_576) throw new InvalidOperationException("That deck file is too large.");
-      using var document = JsonDocument.Parse(File.ReadAllText(dialog.FileName));
+      var maxBytes = CoreBridge.Call(new { op = "maxDeckFileBytes" }).GetInt64();
+      if (new FileInfo(dialog.FileName).Length > maxBytes) throw new InvalidOperationException("That deck file is too large.");
+      var json = File.ReadAllText(dialog.FileName);
       if (ShowModal(() => PalmDialog.Confirm(this, "Replace shared Deck?", "Importing this file replaces the current Deck pages across every paired phone.", "Import deck")))
       {
-        CoreBridge.Call(new { op = "setDeck", deck = document.RootElement });
+        CoreBridge.Call(new { op = "setDeck", json });
         Navigate("Deck");
       }
     }), ButtonTone.Secondary, IconKind.Plus, compact: true);
@@ -797,12 +865,12 @@ internal sealed class MainWindow : Form
       host.Preferences.AllowShell,
       value =>
       {
-        if (value && !ShowModal(() => PalmDialog.Confirm(this, "Allow PowerShell commands?", "Paired devices will be able to trigger PowerShell commands with your Windows user permissions. Commands can read, change, and delete your files. Only pair devices you trust.", "Allow PowerShell", destructive: true)))
+        if (value && (!host.AllowsGrant() || !ShowModal(() => PalmDialog.Confirm(this, "Allow PowerShell commands?", "Paired devices will be able to trigger PowerShell commands with your Windows user permissions. Commands can read, change, and delete your files. Only pair devices you trust.", "Allow PowerShell", destructive: true, allowsConfirm: host.AllowsGrant)) || !host.AllowsGrant()))
         {
           shellToggle?.SetChecked(false);
           return;
         }
-        Action(() => { host.Preferences.AllowShell = value; Save(); });
+        SaveToggle(v => host.Preferences.AllowShell = v, host.Preferences.AllowShell, value, shellToggle);
       },
       IconKind.Automations,
       BadgeTone.Warning);
@@ -867,20 +935,24 @@ internal sealed class MainWindow : Form
     page.AddBlock(new PageHeader("Phone setup", "Control how phones pair and install WinPalm's local certificate for HTTPS and microphone access."));
 
     var pairingCard = new SurfaceCard("Pairing Methods", "QR code pairing is always available while sharing is active.");
-    pairingCard.AddRow(new SettingToggleRow(
+    SettingToggleRow? pinToggle = null;
+    pinToggle = new SettingToggleRow(
       "Allow PIN pairing",
       "Let phones pair by entering the 6-digit PIN shown on Connect. The PIN works only while Connect is open and briefly afterward.",
       host.Preferences.AllowPin,
-      value => Action(() => { host.Preferences.AllowPin = value; Save(); }),
+      value => GuardEnable(value, pinToggle, () => SaveToggle(v => host.Preferences.AllowPin = v, host.Preferences.AllowPin, value, pinToggle)),
       IconKind.Key,
-      BadgeTone.Accent), dividerAbove: false);
-    pairingCard.AddRow(new SettingToggleRow(
+      BadgeTone.Accent);
+    pairingCard.AddRow(pinToggle, dividerAbove: false);
+    SettingToggleRow? approvalToggle = null;
+    approvalToggle = new SettingToggleRow(
       "Allow pairing approval requests",
       "Let a nearby phone request access without a code and review an approval prompt on this PC.",
       host.Preferences.AllowApproval,
-      value => Action(() => { host.Preferences.AllowApproval = value; Save(); }),
+      value => GuardEnable(value, approvalToggle, () => SaveToggle(v => host.Preferences.AllowApproval = v, host.Preferences.AllowApproval, value, approvalToggle)),
       IconKind.PhoneSetup,
-      BadgeTone.Accent));
+      BadgeTone.Accent);
+    pairingCard.AddRow(approvalToggle);
     page.AddBlock(pairingCard);
 
     string? certUrl = null;
@@ -1018,11 +1090,12 @@ internal sealed class MainWindow : Form
     netCard.AddRow(modeSeg, dividerAbove: false);
     netCard.AddRow(customField, dividerAbove: false);
 
-    var proxyToggle = new SettingToggleRow(
+    SettingToggleRow? proxyToggle = null;
+    proxyToggle = new SettingToggleRow(
       "Trust forwarding headers from a local reverse proxy",
       "Only enable when running Caddy, nginx, or a VPN HTTPS proxy on this PC.",
       host.Preferences.AllowLocalProxy,
-      _ => { },
+      value => GuardEnable(value, proxyToggle, () => { }),
       IconKind.Shield,
       BadgeTone.Neutral);
     netCard.AddRow(proxyToggle);
@@ -1034,10 +1107,17 @@ internal sealed class MainWindow : Form
       if (modeSeg.SelectedIndex == 2 && (!Uri.TryCreate(trimmed.Contains("://") ? trimmed : "http://" + trimmed, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https") || uri.AbsolutePath != "/" || !string.IsNullOrEmpty(uri.UserInfo)))
         throw new InvalidOperationException("Enter a host, IP address, or HTTP(S) address without a path or credentials.");
 
+      var allowProxy = proxyToggle.Checked;
+      if (allowProxy && !host.Preferences.AllowLocalProxy && !host.AllowsGrant())
+      {
+        proxyToggle.SetChecked(false);
+        allowProxy = false;
+      }
+
       host.Preferences.Port = portStepper.Value;
       host.Preferences.AddressMode = modeSeg.SelectedIndex switch { 1 => "hostName", 2 => "custom", _ => "ipAddress" };
       host.Preferences.CustomAddress = trimmed;
-      host.Preferences.AllowLocalProxy = proxyToggle.Checked;
+      host.Preferences.AllowLocalProxy = allowProxy;
       Save();
       host.Restart();
       saveRestartBtn?.Flash("Saved & restarted", IconKind.Check);

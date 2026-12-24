@@ -4,6 +4,7 @@ import { settings } from './settings'
 const ID_KEY = 'winpalm.deviceId'
 const TOKEN_KEY = 'winpalm.token'
 const HOST_KEY = 'winpalm.hostName'
+const HOST_LABEL_KEY = 'winpalm.hostHomeScreenName'
 
 function randomId(): string {
   if (typeof crypto.randomUUID === 'function') return crypto.randomUUID()
@@ -61,10 +62,21 @@ export function isTablet(): boolean {
   return model === 'iPad' || model === 'Android tablet' || Math.min(screen.width, screen.height) >= 700
 }
 
+/** Supplies a name to browsers that take their shortcut title from the page. */
+export function setHostTitle(name: string, homeScreenName?: string | null) {
+  const label = homeScreenName?.trim() || name.trim()
+  document.title = label ? `${label} · WinPalm` : 'WinPalm'
+}
+
 /** The PC's name from the last connection, for screens shown before the next. */
 export const lastHost = {
   get: (): string => safeGet(HOST_KEY) ?? '',
-  set: (name: string) => safeSet(HOST_KEY, name || null),
+  restoreTitle: () => setHostTitle(lastHost.get(), safeGet(HOST_LABEL_KEY)),
+  set: (name: string, homeScreenName?: string) => {
+    safeSet(HOST_KEY, name || null)
+    safeSet(HOST_LABEL_KEY, homeScreenName || null)
+    setHostTitle(name, homeScreenName)
+  },
 }
 
 export const token = {

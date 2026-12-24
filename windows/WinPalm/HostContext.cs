@@ -15,6 +15,8 @@ internal sealed class HostContext : ApplicationContext
   private MainWindow? window;
   private NotifyIcon? tray;
   private System.Windows.Forms.Timer? timer;
+  private readonly InputOrigin inputOrigin = new();
+  private readonly PointerLocator pointerLocator = new();
   private readonly Dictionary<ulong, ApprovalWindow> approvals = [];
   private readonly Dictionary<ulong, ApprovalWindow> displayApprovals = [];
   /// Lock and sleep arrive on the SystemEvents thread, unlock on the UI thread.
@@ -29,11 +31,14 @@ internal sealed class HostContext : ApplicationContext
   private int checkingNetwork, resyncNeeded;
   private DateTime nextPeriodicCheck = DateTime.UtcNow.AddSeconds(30);
   private DateTime nextTimingSync = DateTime.UtcNow.AddSeconds(30);
+  internal bool AllowsGrant() => InputOrigin.MayGrant(Preferences.AllowDeviceApprovals);
   internal HostContext(Preferences preferences, bool minimized, bool completingUpdate = false)
   {
     Preferences = preferences; Updates = new(preferences); Services = new(preferences);
     try
     {
+      Application.AddMessageFilter(inputOrigin);
+      Services.FindPointer = () => OnWindowThread(pointerLocator.Pulse);
       CoreBridge.Desktop = Services;
       CoreBridge.Call(new { op = "create", config = Services.Config() });
       var liveWindow = new MainWindow(this);
@@ -142,12 +147,15 @@ internal sealed class HostContext : ApplicationContext
   internal void Restart() { Stop(); Start(); }
   internal void TogglePause()
   {
+    var pausing = false;
     lock (lockGate)
     {
       if (quitting || automaticPause.Active) return;
       var state = CoreBridge.Call(new { op = "status" });
-      CoreBridge.TryCall(new { op = "pause", paused = !state.GetProperty("paused").GetBoolean() });
+      pausing = !state.GetProperty("paused").GetBoolean();
+      CoreBridge.TryCall(new { op = "pause", paused = pausing });
     }
+    if (pausing) OnWindowThread(pointerLocator.Stop);
     RefreshSoon();
   }
   internal void RefreshSoon()
@@ -184,14 +192,21 @@ internal sealed class HostContext : ApplicationContext
         var hasConnected = current.GetProperty("connected").GetArrayLength() > 0;
         if (hasConnected)
         {
-          if (Interlocked.Exchange(ref resyncNeeded, 0) == 1)
+          var resync = Interlocked.Exchange(ref resyncNeeded, 0) == 1;
+          if (resync)
           {
             lastLayout = 0; lastForeground = 0; nextTimingSync = DateTime.MinValue;
           }
           var layout = KeyboardLayouts.Current; var foreground = Win32.GetForegroundWindow();
           if (layout != lastLayout) { lastLayout = layout; CoreBridge.Call(new { op = "layout", layout = KeyboardLayouts.Read() }); }
           // An administrator window in front blocks input; update the phone's badge.
-          if (foreground != lastForeground) { lastForeground = foreground; CoreBridge.Call(new { op = "appsChanged" }); CoreBridge.Call(new { op = "permissionChanged" }); }
+          if (resync || foreground != lastForeground)
+          {
+            lastForeground = foreground;
+            CoreBridge.Call(new { op = "appsChanged" });
+            CoreBridge.Call(new { op = "activeApp", appId = Services.Apps.ActiveAppId(foreground) });
+            CoreBridge.Call(new { op = "permissionChanged" });
+          }
           var volume = AudioVolume.Read(); CoreBridge.Call(new { op = "volume", value = volume?.Value, muted = volume?.Muted });
           // Running apps are read fresh for every list; installed apps are
           // rescanned at most every two minutes, or after a launch.
@@ -233,11 +248,14 @@ internal sealed class HostContext : ApplicationContext
         UpdatePollInterval(true);
         _ = Poll();
         break;
+      case "deckChanged":
+        window?.DeckChanged();
+        break;
       case "approvalRequested":
         var request = value.GetProperty("request"); var id = request.GetProperty("id").GetUInt64();
         if (AutomaticallyPaused) { CoreBridge.TryCall(new { op = "approve", id, allow = false }); break; }
         if (approvals.ContainsKey(id)) break;
-        var approval = new ApprovalWindow(request, approvals.Count); approvals[id] = approval; approval.Show();
+        var approval = new ApprovalWindow(request, approvals.Count, allowsGrant: AllowsGrant); approvals[id] = approval; approval.Show();
         tray?.ShowBalloonTip(8000, "WinPalm pairing request", "A nearby device is asking to control this PC. Review its name and address in WinPalm.", ToolTipIcon.Info); break;
       case "approvalEnded":
         if (approvals.Remove(value.GetProperty("id").GetUInt64(), out var ended)) { ended.End(); ended.Dispose(); }
@@ -270,7 +288,7 @@ internal sealed class HostContext : ApplicationContext
       var id = request.GetProperty("id").GetUInt64();
       if (AutomaticallyPaused) { CoreBridge.TryCall(new { op = "displayApprove", id, allow = false }); continue; }
       if (displayApprovals.ContainsKey(id)) continue;
-      var approval = new ApprovalWindow(request, approvals.Count + displayApprovals.Count, screenRequest: true, response: RespondDisplayApproval);
+      var approval = new ApprovalWindow(request, approvals.Count + displayApprovals.Count, screenRequest: true, response: RespondDisplayApproval, allowsGrant: AllowsGrant);
       displayApprovals[id] = approval;
       approval.Show();
       tray?.ShowBalloonTip(8000, "WinPalm screen mirroring request", "A connected device is asking to view your screen. Review its name and address in WinPalm.", ToolTipIcon.Info);
@@ -368,6 +386,7 @@ internal sealed class HostContext : ApplicationContext
       catch (InvalidOperationException error) { Diagnostics.Record(error); }
       if (automaticPause.Suspend(reason, paused)) CoreBridge.TryCall(new { op = "pause", paused = true });
     }
+    OnWindowThread(pointerLocator.Stop);
   }
   private void ResumeControl(ControlPauseReason reason)
   {
@@ -388,6 +407,9 @@ internal sealed class HostContext : ApplicationContext
     SystemEvents.DisplaySettingsChanged -= DisplaysChanged;
     System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged -= NetworkAddressChanged;
     CoreBridge.Event = null; CoreBridge.TryCall(new { op = "pause", paused = true }); CoreBridge.TryCall(new { op = "stop" });
+    Services.FindPointer = null;
+    Application.RemoveMessageFilter(inputOrigin);
+    pointerLocator.Dispose();
     foreach (var approval in approvals.Values.ToArray()) { approval.End(); approval.Dispose(); }
     approvals.Clear();
     if (window is { IsDisposed: false } liveWindow)

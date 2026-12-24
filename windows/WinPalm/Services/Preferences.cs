@@ -14,6 +14,7 @@ internal sealed class Preferences
   public bool AllowApproval { get; set; } = true;
   public bool AllowShell { get; set; }
   public bool AllowLocalProxy { get; set; }
+  public bool AllowDeviceApprovals { get; set; }
   public bool Dictation { get; set; } = true;
   public bool DisplayEnabled { get; set; }
   public bool TrayHintShown { get; set; }

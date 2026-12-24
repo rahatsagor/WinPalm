@@ -102,6 +102,9 @@ sealed class Tests
       Sync("UpdateInstaller rolls back when --complete-update exits without success", CompleteUpdateFailureRollsBackAndRestartsPrevious);
       Sync("LinkPolicy gates file, terminal, file-server and VNC links behind PowerShell permission", LinkPolicyGatesShellSchemes);
       Sync("ClampOverlayOrigin keeps stacked approval prompts inside small screens", OverlayOriginClampsInsideWorkingArea);
+      Sync("InputOriginPolicy blocks synthetic approvals unless paired devices may approve", InputOriginPolicyChecks);
+      Sync("WindowLayout centers, finds largest overlap, and clamps across monitors", WindowLayoutGeometry);
+      Sync("SpeechMessages explains missing offline speech language clearly", SpeechUnsupportedLanguageMessage);
     }
     finally { try { Directory.Delete(root, true); } catch { } }
     Console.WriteLine($"{passed} passed, {failed} failed");
@@ -931,6 +934,51 @@ sealed class Tests
     Equal((1454, 786), stacked);
     var tight = LayoutMath.ClampOverlayOrigin(100, 50, 480, 300, 392, 240, 20, 4, 18);
     Equal((120, 70), tight);
+  }
+
+  private void InputOriginPolicyChecks()
+  {
+    True(InputOriginPolicy.IsFromWinPalm((nuint)InputOriginPolicy.DefaultMarker, InputOriginPolicy.DefaultMarker));
+    False(InputOriginPolicy.IsFromWinPalm(0, InputOriginPolicy.DefaultMarker));
+    False(InputOriginPolicy.IsFromWinPalm(0x1234, InputOriginPolicy.DefaultMarker));
+    True(InputOriginPolicy.MayGrant(allowDeviceApprovals: false, currentIsFromWinPalm: false));
+    False(InputOriginPolicy.MayGrant(allowDeviceApprovals: false, currentIsFromWinPalm: true));
+    True(InputOriginPolicy.MayGrant(allowDeviceApprovals: true, currentIsFromWinPalm: true));
+    True(InputOriginPolicy.MayGrant(allowDeviceApprovals: true, currentIsFromWinPalm: false));
+    False(InputOriginPolicy.TracksInputMessage(0x0102)); // WM_CHAR
+    False(InputOriginPolicy.TracksInputMessage(0x0106)); // WM_SYSCHAR
+    False(InputOriginPolicy.TracksInputMessage(0x0200)); // WM_MOUSEMOVE
+    True(InputOriginPolicy.TracksInputMessage(0x0100));  // WM_KEYDOWN
+    True(InputOriginPolicy.TracksInputMessage(0x0201));  // WM_LBUTTONDOWN
+    True(InputOriginPolicy.TracksInputMessage(0x0202));  // WM_LBUTTONUP
+    True(InputOriginPolicy.TracksInputMessage(0x0246));  // WM_POINTERDOWN
+  }
+
+  private void WindowLayoutGeometry()
+  {
+    var primary = new WindowLayout.RectI(0, 0, 1920, 1080);
+    var leftMonitor = new WindowLayout.RectI(-1920, 0, 0, 1080);
+    var usableSmall = new WindowLayout.RectI(-1280, 40, 0, 720);
+
+    Equal((460, 240), WindowLayout.CenteredPosition(1000, 600, primary));
+    Equal(0, WindowLayout.CurrentDisplayIndex(new(100, 100, 1100, 700), [primary, leftMonitor]));
+    Equal(1, WindowLayout.CurrentDisplayIndex(new(-1200, 100, 200, 700), [primary, leftMonitor]));
+    True(WindowLayout.CurrentDisplayIndex(new(5000, 5000, 5400, 5300), [primary, leftMonitor]) is null);
+
+    var moved = WindowLayout.ComputeMoveBounds(new(0, 0, 1600, 900), usableSmall);
+    Equal(new WindowLayout.RectI(-1280, 40, 0, 720), moved);
+    var smaller = WindowLayout.ComputeMoveBounds(new(0, 0, 800, 400), usableSmall);
+    Equal(new WindowLayout.RectI(-1040, 180, -240, 580), smaller);
+  }
+
+  private void SpeechUnsupportedLanguageMessage()
+  {
+    var message = SpeechMessages.UnsupportedLanguage("Bengali (Bangladesh)", "Offline speech languages: English (United States) (en-US).");
+    True(message.Contains("Bengali (Bangladesh)", StringComparison.Ordinal));
+    True(message.Contains("offline", StringComparison.OrdinalIgnoreCase));
+    True(message.Contains("Windows Settings → Time & language → Speech", StringComparison.Ordinal));
+    True(message.Contains("microphone on your phone's keyboard", StringComparison.OrdinalIgnoreCase));
+    True(message.Contains("English (United States) (en-US)", StringComparison.Ordinal));
   }
 
   private static string AssetUri(string tag, string name) => $"https://github.com/{ReleaseUpdates.Repository}/releases/download/{tag}/{name}";

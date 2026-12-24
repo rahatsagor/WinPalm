@@ -217,6 +217,88 @@ pub fn load_identity(dir: &Path, names: &[String]) -> Result<Identity, TlsError>
     }
 }
 
+/// Minimal ASN.1 DER TLV reader to extract `notAfter` and subject `CN` from
+/// `ca.der` without pulling in an external X.509 parser crate.
+fn der_tlv(input: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+    let (&tag, rest) = input.split_first()?;
+    let (&first_len, rest) = rest.split_first()?;
+    let (len, rest) = if first_len < 0x80 {
+        (first_len as usize, rest)
+    } else {
+        let count = (first_len & 0x7f) as usize;
+        if count == 0 || count > 4 || rest.len() < count {
+            return None;
+        }
+        let mut value = 0usize;
+        for &b in &rest[..count] {
+            value = (value << 8) | b as usize;
+        }
+        (value, &rest[count..])
+    };
+    if rest.len() < len {
+        return None;
+    }
+    Some((tag, &rest[..len], &rest[len..]))
+}
+
+fn parse_asn1_time(tag: u8, bytes: &[u8]) -> Option<i64> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    if !text.is_ascii() || !text.ends_with('Z') || !text[..text.len() - 1].bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let (year, rest) = match tag {
+        0x17 if text.len() == 13 => {
+            let yy: i32 = text[..2].parse().ok()?;
+            (if yy >= 50 { 1900 + yy } else { 2000 + yy }, &text[2..])
+        }
+        0x18 if text.len() == 15 => (text[..4].parse().ok()?, &text[4..]),
+        _ => return None,
+    };
+    if rest.len() < 10 {
+        return None;
+    }
+    let month: u8 = rest[0..2].parse().ok()?;
+    let day: u8 = rest[2..4].parse().ok()?;
+    let hour: u8 = rest[4..6].parse().ok()?;
+    let minute: u8 = rest[6..8].parse().ok()?;
+    let second: u8 = rest[8..10].parse().ok()?;
+    let date = time::Date::from_calendar_date(year, time::Month::try_from(month).ok()?, day).ok()?;
+    let clock = time::Time::from_hms(hour, minute, second).ok()?;
+    Some(OffsetDateTime::new_utc(date, clock).unix_timestamp())
+}
+
+fn read_ca_meta(der: &[u8]) -> Option<(String, i64)> {
+    let (0x30, cert, _) = der_tlv(der)? else { return None };
+    let (0x30, mut tbs, _) = der_tlv(cert)? else { return None };
+    // Optional [0] EXPLICIT version
+    if let Some((0xa0, _, rest)) = der_tlv(tbs) {
+        tbs = rest;
+    }
+    let (_, _, tbs) = der_tlv(tbs)?; // serialNumber
+    let (0x30, _, tbs) = der_tlv(tbs)? else { return None }; // signature
+    let (0x30, _, tbs) = der_tlv(tbs)? else { return None }; // issuer
+    let (0x30, validity, tbs) = der_tlv(tbs)? else { return None }; // validity
+    let (_, _, validity) = der_tlv(validity)?; // notBefore
+    let (not_after_tag, not_after, _) = der_tlv(validity)?;
+    let expires = parse_asn1_time(not_after_tag, not_after)?;
+    let (0x30, mut subject, _) = der_tlv(tbs)? else { return None };
+    let mut cn = None;
+    while let Some((0x31, mut rdn, next_rdn)) = der_tlv(subject) {
+        subject = next_rdn;
+        while let Some((0x30, attr, next_attr)) = der_tlv(rdn) {
+            rdn = next_attr;
+            if let Some((0x06, oid, rest)) = der_tlv(attr)
+                && oid == [0x55, 0x04, 0x03]
+                && let Some((_, value, _)) = der_tlv(rest)
+                && let Ok(text) = std::str::from_utf8(value)
+            {
+                cn = Some(text.to_string());
+            }
+        }
+    }
+    Some((cn.unwrap_or_default(), expires))
+}
+
 fn build_identity(dir: &Path, names: &[String], reissue: bool, replace_authority: bool) -> Result<Identity, TlsError> {
     let paths = Paths::new(dir);
     let now = OffsetDateTime::now_utc();
@@ -228,13 +310,19 @@ fn build_identity(dir: &Path, names: &[String], reissue: bool, replace_authority
     let ca_key = std::fs::read_to_string(&paths.ca_key).ok().and_then(|pem| KeyPair::from_pem(&pem).ok());
     let ca_der = std::fs::read(&paths.ca_cert).ok();
 
-    let (ca_key, ca_der, mut current) = match (ca_key, ca_der, meta.take()) {
-        (Some(key), Some(der), Some(meta))
-            if !replace_authority && meta.ca_expires > renew_cutoff && ca_matches_key(&der, &key) =>
-        {
-            (key, der, meta)
+    let saved = if !replace_authority {
+        match (ca_key, ca_der) {
+            (Some(key), Some(der)) if ca_matches_key(&der, &key) => {
+                read_ca_meta(&der).filter(|(_, expires)| *expires > renew_cutoff).map(|(cn, exp)| (key, der, cn, exp))
+            }
+            _ => None,
         }
-        _ => {
+    } else {
+        None
+    };
+    let (ca_key, ca_der, ca_name, ca_expires) = match saved {
+        Some(saved) => saved,
+        None => {
             if paths.ca_cert.exists() {
                 tracing::warn!("replacing the local HTTPS authority; devices must trust its new certificate");
             }
@@ -246,16 +334,27 @@ fn build_identity(dir: &Path, names: &[String], reissue: bool, replace_authority
             let cert = ca_params(&name, expires).self_signed(&key)?;
             store::save_bytes(&paths.ca_key, key.serialize_pem().as_bytes())?;
             store::save_bytes(&paths.ca_cert, cert.der())?;
-            let meta =
-                Meta { ca_name: name, ca_expires: expires.unix_timestamp(), leaf_names: vec![], leaf_expires: 0 };
-            (key, cert.der().to_vec(), meta)
+            meta = None;
+            (key, cert.der().to_vec(), name, expires.unix_timestamp())
         }
     };
+    let mut current =
+        meta.take().unwrap_or(Meta { ca_name: ca_name.clone(), ca_expires, leaf_names: vec![], leaf_expires: 0 });
+    if current.ca_name != ca_name || current.ca_expires != ca_expires {
+        changed = true;
+        current.ca_name = ca_name;
+        current.ca_expires = ca_expires;
+    }
 
     let leaf_key = std::fs::read_to_string(&paths.leaf_key).ok().and_then(|pem| KeyPair::from_pem(&pem).ok());
     let leaf_der = std::fs::read(&paths.leaf_cert).ok();
     let (leaf_key, leaf_der) = match (leaf_key, leaf_der) {
-        (Some(key), Some(der)) if !reissue && current.leaf_names == names && current.leaf_expires > renew_cutoff => {
+        (Some(key), Some(der))
+            if !reissue
+                && current.leaf_names == names
+                && current.leaf_expires > renew_cutoff
+                && verify_chain(&ca_der, &der, names).is_ok() =>
+        {
             (key, der)
         }
         _ => {
@@ -406,6 +505,57 @@ mod tests {
             )
             .expect("a recovered leaf must chain to the authority advertised to the phone");
         assert_eq!(load_identity(dir.path(), &names).unwrap().ca_fingerprint, recovered.ca_fingerprint);
+    }
+
+    fn verifies(identity_ca: &[u8], dir: &Path) -> bool {
+        verify_chain(identity_ca, &std::fs::read(dir.join("server.der")).unwrap(), &["localhost".to_string()]).is_ok()
+    }
+
+    #[test]
+    fn issues_leaves_from_the_authority_on_disk_when_metadata_disagrees() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let names = server_names("Studio.local", &[]);
+        load_identity(a.path(), &names).unwrap();
+        let other = load_identity(b.path(), &names).unwrap();
+        for file in ["ca-key.pem", "ca.der"] {
+            std::fs::copy(b.path().join(file), a.path().join(file)).unwrap();
+        }
+        let loaded = load_identity(a.path(), &names).unwrap();
+        assert_eq!(loaded.ca_fingerprint, other.ca_fingerprint);
+        assert!(verifies(&other.ca_der, a.path()));
+        assert_eq!(load_identity(a.path(), &names).unwrap().ca_fingerprint, other.ca_fingerprint);
+    }
+
+    #[test]
+    fn reissues_a_saved_leaf_that_misses_a_requested_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let studio = server_names("Studio.local", &[IpAddr::V4(Ipv4Addr::new(192, 168, 1, 5))]);
+        let office = server_names("Office.local", &[IpAddr::V4(Ipv4Addr::new(192, 168, 1, 5))]);
+        let ca = load_identity(dir.path(), &studio).unwrap().ca_der;
+        let aside = tempfile::tempdir().unwrap();
+        let files = ["server.der", "server-key.pem"];
+        for file in files {
+            std::fs::copy(dir.path().join(file), aside.path().join(file)).unwrap();
+        }
+        load_identity(dir.path(), &office).unwrap();
+        for file in files {
+            std::fs::copy(aside.path().join(file), dir.path().join(file)).unwrap();
+        }
+        load_identity(dir.path(), &office).unwrap();
+        let leaf = std::fs::read(dir.path().join("server.der")).unwrap();
+        assert!(verify_chain(&ca, &leaf, &office).is_ok(), "the saved leaf must cover every requested name");
+    }
+
+    #[test]
+    fn keeps_the_authority_when_metadata_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let names = server_names("Studio.local", &[]);
+        let first = load_identity(dir.path(), &names).unwrap();
+        std::fs::remove_file(dir.path().join("tls.json")).unwrap();
+        let again = load_identity(dir.path(), &names).unwrap();
+        assert_eq!(first.ca_fingerprint, again.ca_fingerprint);
+        assert!(verifies(&first.ca_der, dir.path()));
     }
 
     #[test]

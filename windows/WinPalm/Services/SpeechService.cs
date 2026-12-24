@@ -20,7 +20,12 @@ internal sealed class SpeechService : IDisposable
   private readonly ConcurrentDictionary<ulong, Session> sessions = new();
   // Include recognizers still delivering a stopped recording's last phrase.
   private readonly ConcurrentDictionary<Session, ulong> liveRecognizers = new();
-  internal static string? LastStartupProblem { get; private set; }
+  private static string? lastStartupProblem;
+  internal static string? LastStartupProblem
+  {
+    get => Volatile.Read(ref lastStartupProblem);
+    private set => Volatile.Write(ref lastStartupProblem, value);
+  }
   internal static string InstalledLanguages
   {
     get
@@ -54,10 +59,18 @@ internal sealed class SpeechService : IDisposable
     try
     {
       var recognizers = SpeechRecognitionEngine.InstalledRecognizers();
-      var recognizer = recognizers.FirstOrDefault(r => string.Equals(r.Culture.Name, locale, StringComparison.OrdinalIgnoreCase))
-          ?? recognizers.FirstOrDefault(r => r.Culture.TwoLetterISOLanguageName == locale?.Split('-')[0])
-          ?? recognizers.FirstOrDefault(r => r.Culture.Equals(CultureInfo.CurrentUICulture)) ?? recognizers.FirstOrDefault();
-      if (recognizer is null) return Fail("No compatible offline Windows recognizer is installed. Open WinPalm → General → Windows speech settings and install an offline speech language.");
+      if (recognizers.Count == 0) return Fail("No compatible offline Windows recognizer is installed. Open WinPalm → General → Windows speech settings and install an offline speech language.");
+      var normalized = string.IsNullOrWhiteSpace(locale) ? null : locale.Trim().Replace('_', '-');
+      var recognizer = normalized is null
+          ? recognizers.FirstOrDefault(r => r.Culture.Equals(CultureInfo.CurrentUICulture)) ?? recognizers.FirstOrDefault()
+          : recognizers.FirstOrDefault(r => string.Equals(r.Culture.Name, normalized, StringComparison.OrdinalIgnoreCase))
+              ?? recognizers.FirstOrDefault(r => string.Equals(r.Culture.TwoLetterISOLanguageName, normalized.Split('-')[0], StringComparison.OrdinalIgnoreCase));
+      if (recognizer is null)
+      {
+        var label = normalized!;
+        try { label = new CultureInfo(normalized!).DisplayName; } catch (CultureNotFoundException) { }
+        return Fail(SpeechMessages.UnsupportedLanguage(label, InstalledLanguages));
+      }
       stage = $"open the {recognizer.Culture.DisplayName} recognizer";
       var engine = new SpeechRecognitionEngine(recognizer);
       var stream = new PcmAudioStream(); var session = new Session(engine, stream, requestId);

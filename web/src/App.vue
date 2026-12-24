@@ -11,6 +11,7 @@ import { layout } from '@/lib/layout'
 import { pairingLink } from '@/lib/pairing'
 import { lazy } from '@/lib/reload'
 import { settings } from '@/lib/settings'
+import { selectTab } from '@/lib/tabs'
 import ConnectView from '@/views/ConnectView.vue'
 import OfflineView from '@/views/OfflineView.vue'
 import TrackpadView from '@/views/TrackpadView.vue'
@@ -22,9 +23,12 @@ const DeckView = lazy(() => import('@/views/DeckView.vue'))
 const AppsView = lazy(() => import('@/views/AppsView.vue'))
 const MediaView = lazy(() => import('@/views/MediaView.vue'))
 
-const views = { trackpad: TrackpadView, keyboard: KeyboardView, display: DisplayView, deck: DeckView, apps: AppsView, media: MediaView }
+const views = { trackpad: TrackpadView, keyboard: KeyboardView, deck: DeckView, apps: AppsView, media: MediaView }
 
 const showSettings = ref(false)
+const pinnedDisplay = ref(false)
+// Keep the unsent Display text across tab changes, scoped to this connection's shell.
+const displayDraft = ref({ text: '' })
 
 /** Reconnecting for long enough that the PC is probably asleep or off. */
 const LOST_AFTER_MS = 6000
@@ -60,6 +64,12 @@ const view = computed(() => {
   if ((state.status === 'connecting' || state.status === 'reconnecting') && token.get() && !state.denied) return 'splash'
   return 'connect'
 })
+watch(view, (page) => {
+  if (page !== 'shell') {
+    pinnedDisplay.value = false
+    displayDraft.value = { text: '' }
+  }
+})
 
 const prefersLight = matchMedia('(prefers-color-scheme: light)')
 const systemLight = ref(prefersLight.matches)
@@ -84,9 +94,19 @@ onMounted(() => {
       <div class="flex min-h-0 flex-1">
         <SideRail v-if="layout.compact" @settings="showSettings = true" />
         <main class="relative min-h-0 min-w-0 flex-1" :class="layout.compact ? 'main-compact' : 'safe-x'">
-          <KeepAlive>
-            <component :is="views[settings.tab]" :key="settings.tab" />
-          </KeepAlive>
+          <!-- Anchor the floating card inside the safe-area padding, not under the notch. -->
+          <div class="relative h-full">
+            <KeepAlive>
+              <component v-if="settings.tab !== 'display'" :is="views[settings.tab]" :key="settings.tab" />
+            </KeepAlive>
+            <DisplayView
+              v-if="settings.tab === 'display' || pinnedDisplay"
+              v-model:pinned="pinnedDisplay"
+              :draft="displayDraft"
+              :floating="settings.tab !== 'display'"
+              @expand="selectTab('display')"
+            />
+          </div>
           <div
             v-if="state.paused"
             class="paused-veil absolute inset-0 z-10 grid place-items-center bg-bg/70 px-8 text-center backdrop-blur-sm"

@@ -37,6 +37,39 @@ internal sealed class AppCatalog(StaWorker worker, Func<IReadOnlyList<string>> f
       }).ToArray();
     }
   }
+  internal string? ActiveAppId() => ActiveAppId(Win32.GetForegroundWindow());
+  internal string? ActiveAppId(nint foreground)
+  {
+    if (foreground == 0 || Win32.IsShellWindow(foreground)) return null;
+    var target = foreground;
+    if (!Win32.IsAppWindow(target))
+    {
+      target = Win32.GetAncestor(foreground, 3); // GA_ROOTOWNER
+      if (target == 0 || !Win32.IsAppWindow(target)) return null;
+    }
+    Refresh();
+    var window = worker.Run(() => DescribeWindow(target));
+    if (window is null) return null;
+    lock (gate)
+    {
+      var existing = entries.Values.FirstOrDefault(entry => Matches(window.Value, entry));
+      if (existing is not null) return existing.Id;
+    }
+    return FromWindow(window.Value).Id;
+  }
+  internal nint ForegroundOrMainWindow(string id)
+  {
+    Refresh();
+    Entry? entry;
+    lock (gate) entries.TryGetValue(id, out entry);
+    var matches = Windows().Where(w => entry is not null ? Matches(w, entry) : string.Equals(FromWindow(w).Id, id, StringComparison.OrdinalIgnoreCase)).ToArray();
+    if (matches.Length == 0) return 0;
+    var foreground = Win32.GetForegroundWindow();
+    var active = matches.FirstOrDefault(w => w.Handle == foreground);
+    if (active.Handle != 0) return active.Handle;
+    var visible = matches.FirstOrDefault(w => !Win32.IsIconic(w.Handle));
+    return visible.Handle != 0 ? visible.Handle : matches[0].Handle;
+  }
   private static bool Matches(Window window, Entry entry) => Same(window.Path, entry.Executable) || Same(window.AppId, entry.AppId);
   private static bool Same(string? a, string? b) => a is not null && b is not null && string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
   private static string Id(string path) => "app:" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(path.ToUpperInvariant())))[..24];
@@ -291,37 +324,40 @@ internal sealed class AppCatalog(StaWorker worker, Func<IReadOnlyList<string>> f
     var result = new List<Window>();
     Win32.EnumWindows((window, _) =>
     {
-      if (!Win32.IsAppWindow(window)) return true;
-      var title = new StringBuilder(512); if (Win32.GetWindowTextW(window, title, title.Capacity) == 0) return true;
-      Win32.GetWindowThreadProcessId(window, out var id);
-      var process = OpenProcess(0x1000 | 0x100000, false, id); // PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE
-      if (process != 0) try
-        {
-          // An app that quit can leave its windows behind for a moment while
-          // it is torn down; it is no longer open.
-          if (WaitForSingleObject(process, 0) == 0) return true;
-          var path = new StringBuilder(4096); var length = (uint)path.Capacity;
-          if (QueryFullProcessImageNameW(process, 0, path, ref length))
-          {
-            uint appLength = 0; GetApplicationUserModelId(process, ref appLength, null);
-            string? appId = null;
-            if (appLength is > 0 and < 1024) { var app = new StringBuilder((int)appLength); if (GetApplicationUserModelId(process, ref appLength, app) == 0) appId = app.ToString(); }
-            var image = path.ToString();
-            // UWP apps draw inside ApplicationFrameHost; the frame window
-            // carries the hosted app's identity.
-            if (appId is null && IsFrameHost(image))
-            {
-              appId = WindowAppId(window);
-              if (appId is null) return true;
-            }
-            result.Add(new(window, image, appId, title.ToString()));
-          }
-        }
-        finally { CloseHandle(process); }
+      if (DescribeWindow(window) is { } described) result.Add(described);
       return true;
     }, 0);
     return result;
   });
+  private static Window? DescribeWindow(nint window)
+  {
+    if (!Win32.IsAppWindow(window)) return null;
+    var title = new StringBuilder(512); if (Win32.GetWindowTextW(window, title, title.Capacity) == 0) return null;
+    Win32.GetWindowThreadProcessId(window, out var id);
+    var process = OpenProcess(0x1000 | 0x100000, false, id); // PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE
+    if (process == 0) return null;
+    try
+    {
+      // An app that quit can leave its windows behind for a moment while
+      // it is torn down; it is no longer open.
+      if (WaitForSingleObject(process, 0) == 0) return null;
+      var path = new StringBuilder(4096); var length = (uint)path.Capacity;
+      if (!QueryFullProcessImageNameW(process, 0, path, ref length)) return null;
+      uint appLength = 0; GetApplicationUserModelId(process, ref appLength, null);
+      string? appId = null;
+      if (appLength is > 0 and < 1024) { var app = new StringBuilder((int)appLength); if (GetApplicationUserModelId(process, ref appLength, app) == 0) appId = app.ToString(); }
+      var image = path.ToString();
+      // UWP apps draw inside ApplicationFrameHost; the frame window
+      // carries the hosted app's identity.
+      if (appId is null && IsFrameHost(image))
+      {
+        appId = WindowAppId(window);
+        if (appId is null) return null;
+      }
+      return new(window, image, appId, title.ToString());
+    }
+    finally { CloseHandle(process); }
+  }
   private static string? WindowAppId(nint window)
   {
     var iid = typeof(IPropertyStore).GUID; IPropertyStore? store = null; var value = new PropVariant();

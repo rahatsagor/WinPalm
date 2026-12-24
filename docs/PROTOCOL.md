@@ -16,7 +16,7 @@ at the first byte of each connection to tell them apart.
 | --- | --- |
 | `/` and other paths | The phone app (static files). |
 | `/ws` | The WebSocket. The `Origin` header, when present, must match `Host` (see below for proxies). |
-| `/api/info` | `{"name", "version", "protocol", "secure"}`. No authentication. |
+| `/api/info` | `{"name", "homeScreenName", "version", "protocol", "secure"}`. `homeScreenName` is the short install label or null. No authentication. |
 | `/api/icon?id=<catalog id>&size=<px>&k=<session key>` | App icon as PNG, 64 to 512 px. Needs the `sessionKey` from `welcome`. |
 | `/winpalm.crt` | The PC's certificate authority (DER), for installing on the phone. |
 
@@ -30,11 +30,12 @@ limited to 1 MiB.
 When **Accept connections through a proxy on this PC** is on, a reverse
 proxy on the PC itself may connect over loopback. For loopback connections
 with `X-Forwarded-For`, the server
-takes the client address from its last entry (with or without a port), treats `X-Forwarded-Proto:
-https` as encrypted, and checks `X-Forwarded-Host` (or `Host`) in place of
-`Host`, including for the WebSocket `Origin` check. The forwarded headers are
-ignored otherwise, and always on connections from other machines. The app must
-be served from `/`.
+takes the client address from the last entry of the last `X-Forwarded-For`
+header (with or without a port), treats the connection as encrypted when the
+last `X-Forwarded-Proto` header is `https`, and checks the last
+`X-Forwarded-Host` header (or `Host`) in place of `Host`, including for the
+WebSocket `Origin` check. The forwarded headers are ignored otherwise, and
+always on connections from other machines. The app must be served from `/`.
 
 Text frames carry JSON objects with a `t` field naming the message type.
 Field names are camelCase. Pointer data uses binary frames.
@@ -87,10 +88,10 @@ On success the PC sends `welcome`:
 | Field | Meaning |
 | --- | --- |
 | `v` | Protocol version. |
-| `host` | `{name, version, os}`. |
+| `host` | `{name, homeScreenName?, version, os}`. `homeScreenName` is the short install label. |
 | `sessionKey` | Short-lived key for `/api/icon`. |
 | `token` | Present after a new pairing with `remember: true`. Store it and use it for `token` auth. |
-| `features` | `{voice, shell, secure, permission, display, displayRequests, displayOriginal}`: voice typing available, shell commands allowed, connection is TLS, Windows permits input to the foreground desktop and integrity level, screen mirroring enabled globally, native screen-access requests supported, lossless HD text supported. Display fields are absent on older hosts. They do not themselves grant this device screen access. |
+| `features` | `{voice, shell, secure, permission}`: voice typing available, shell commands allowed, connection is TLS, Windows permits input to the foreground desktop and integrity level. Additional capabilities are listed below. |
 | `deck` | The current deck (see below). |
 | `deckRevision` | The revision of the current deck during this host run. Missing on older hosts. Send it with `deckSave` to avoid overwriting newer changes. |
 | `layout` | The PC's keyboard layout, if known. |
@@ -100,7 +101,22 @@ On success the PC sends `welcome`:
 | `settings` | `{settings, updatedAt}`: the settings this device saved with `settingsSave`, if the PC has any (see [Phone settings](#phone-settings)). |
 | `settingsSaveAck` | True when `settingsSave` request IDs receive a persistence acknowledgement. Missing on older hosts. |
 
-Otherwise the PC sends `denied` and closes the connection:
+Newer hosts also advertise these flags in `features`. Missing flags mean
+unsupported. None of them grants the device access to the screen.
+
+| Flag | Meaning |
+| --- | --- |
+| `display` | Screen mirroring is enabled globally. |
+| `displayRequests` | Devices may request native approval to view a display. |
+| `displayOriginal` | Lossless HD text is supported. |
+| `displayTap` | A viewer can send clicks on the live picture. Requires Windows input permission. |
+| `displayTouch` | A viewer can also right-click, scroll and drag on the live picture. |
+| `displayTransform` | A viewer can send a pinch zoom at a point on the live picture (Windows uses Ctrl+wheel; rotation and Smart Zoom are ignored). |
+| `windowMoves` | Apps can list extended displays and move an app's front window at the current user's integrity level. Does not require screen mirroring. |
+| `activeApp` | Deck can subscribe to the active app's WinPalm catalog ID. |
+| `findPointer` | The `findPointer` system action briefly highlights the existing pointer on the PC. No movement, click, screen access or pointer coordinates are involved in the request or reply. |
+
+If the connection is refused, the PC sends `denied` and closes the connection:
 
 | `reason` | Meaning |
 | --- | --- |
@@ -168,6 +184,11 @@ Little-endian. The first byte is the type.
 | `0x05` | `kind: u8, phase: u8, value: f32` | A pinch for apps to handle. Kind 1 is zoom: `value` is the change in magnification, as a fraction, and phases are as for scrolling. The PC holds Ctrl and sends fine wheel steps, as a precision touchpad does, and ends a zoom that stops getting updates for a second. Kinds 2 (rotate) and 3 (smart zoom) are CmdPalm's; Windows has no system-wide equivalent, so the PC ignores them and the phone never sends them. |
 | `0x10` | `pcm: i16…` | Microphone audio for voice typing: 16 kHz, mono. |
 
+The phone combines relative motion while the socket is backed up. It drops
+unsent batches after 100 ms, on pause, on release-all or on disconnect.
+Fresh deltas precede clicks and button lifts. End and cancel messages do not
+wait for the backlog to drain.
+
 ### Actions
 
 `{"t":"action","action":{…},"id":n}` runs an action. If `id` is given, the PC
@@ -194,7 +215,10 @@ can't read. Actions are the same objects deck buttons store, tagged by `kind`:
 | Message | Fields | Reply |
 | --- | --- | --- |
 | `apps` | | `apps` |
+| `followActiveApp` | `enabled` | With `features.activeApp`, subscribe the session to `activeApp` messages. Enabling sends the current WinPalm catalog ID as `appId` (or null), then changes while subscribed. |
 | `appAction` | `id`, `op` | `appsChanged` once the app responds |
+| `windowDisplays` | `id`, optional `appId` | `windowDisplays` with the request ID, available extended displays, optional `currentDisplayId` for the app’s front window, and an optional error message. |
+| `moveWindow` | `id`, `appId`, `displayId` | With `features.windowMoves`, returns `actionResult` with the same ID. Moves the app’s front standard window at the current user’s integrity level. |
 | `deckSave` | `deck`, optional `id` and `revision` | `deck` to every device after persistence succeeds. With `id`, also returns `deckSaved` with that ID, success and revision. A stale `revision` is rejected. Without `id`, failures use a `notice` with code `deck`. |
 | `volume` | `value?`, `muted?` | `volume` |
 | `clipboardSet` | `text`, up to 64 KiB | a `notice` with code `tooLong` if it is longer |
@@ -211,8 +235,10 @@ can't read. Actions are the same objects deck buttons store, tagged by `kind`:
 | --- | --- | --- |
 | `apps` | `apps: [{id, name, running, active, hidden}]` | Answer to `apps`. |
 | `appsChanged` | | Apps launched, quit, hid or changed focus. Request `apps` again if the list is visible. |
+| `activeApp` | `appId: string or null` | Current active app's WinPalm catalog ID on subscription, then each change until unsubscribed. |
+| `windowDisplays` | `id`, `displays`, `currentDisplayId?`, `message?` | Answer to `windowDisplays`. The current display may be unknown. A refresh uses a new ID; ignore answers to older requests. |
 | `deck` | `deck`, `revision` | The deck changed. Revisions are present on updated hosts. |
-| `deckSaved` | `id`, `ok`, `revision`, `message?` | Answer to a `deckSave` with an ID, after persistence succeeds or the save is refused. Keep the edit’s draft until this reply. |
+| `deckSaved` | `id`, `ok`, `revision`, `message?` | Answer to a `deckSave` with a valid ID, after persistence succeeds or the save is refused, including an unreadable deck body. Keep the edit’s draft until this reply. |
 | `layout` | `layout` | The PC's input source changed. |
 | `volume` | `value`, `muted` | Output volume changed. |
 | `volumeUnavailable` | | The output device has no volume control (HDMI, for example). |
@@ -222,11 +248,11 @@ can't read. Actions are the same objects deck buttons store, tagged by `kind`:
 | `notice` | `level`, `code`, `message` | Something the person should know, e.g. `secureInput` when a password field blocks typing. |
 | `clipboard` | `text` | Answer to `clipboardGet`. |
 | `voice` | `id?`, `state`, `text?`, `final`, `message?` | Voice typing: `listening`, `stopped`, `unavailable` or `error`. The ID identifies the dictation that produced this reply, including late final text. |
-| `actionResult` | `id?`, `ok`, `message?` | Answer to an `action` with an `id`, or a failed action without one. |
+| `actionResult` | `id?`, `ok`, `message?` | Answer to an `action` with an `id`, a `moveWindow`, or a failed action without an ID. |
 | `settingsList` | `devices: [{id, name, model, updatedAt}]` | Answer to `settingsList`: other paired devices with saved settings, newest first. |
 | `settingsSaved` | `id`, `ok`, `updatedAt`, `message?` | Answer to `settingsSave` with an ID. A successful reply reports the persisted timestamp, including an idempotent retry. |
 | `settings` | `settings`, `updatedAt`, optional `id` | Answer to `settingsCopy`: that device's saved settings, with the request ID echoed if supplied. |
-| `bye` | `reason`, `reconnect?` | The PC is closing the connection, with a message to show. `reconnect: true` means the PC stopped or restarted its server and the phone may reconnect with its token on its own; otherwise (disconnected or removed on the PC, protocol errors) it waits for the person to reconnect. |
+| `bye` | `reason`, `reconnect?` | Stop using this connection immediately, without waiting for the socket to close. `reconnect: true` means the PC stopped or restarted its server and the phone may reconnect with its token on its own; otherwise (disconnected or removed on the PC, protocol errors) it waits for the person to reconnect. |
 
 ### Save and dictation lifetimes
 
@@ -296,9 +322,16 @@ and a symbol name to 128. `color` is `#rgb`, `#rgba`, `#rrggbb` or
 `#rrggbbaa`. The PC rejects a deck that breaks these limits, and the sender
 gets a `notice` explaining why.
 
+The whole deck, as compact JSON, may be up to 1 044 480 bytes (UTF-8), 4 KiB
+under the 1 MiB message limit so a `deckSave` always fits. The PC refuses a
+larger save or import, but still loads a larger deck saved earlier so it can
+be exported or trimmed.
+
 Page IDs must be unique across a Deck. Button IDs must be unique within their
 page. Invalid native imports and phone saves leave the previous Deck and
-revision intact.
+revision intact. A page can include an `appId` (WinPalm app catalog ID) for
+Follow active app. The phone follows the first page with that link, and
+subscribes only while Deck is visible, unpinned and control is not paused.
 
 ## Screen mirroring
 
@@ -328,9 +361,12 @@ access by themselves.
 | `displayAccessRequest` | `id` | Request native approval when `features.displayRequests` is true. |
 | `displayAccessCancel` | `id` | Cancel this session's matching pending request. |
 | `displayStart` | `id`, `displayId`, `quality`, `sdp`, optional `patches` | Start a WebRTC offer for one listed display. `auto`, `battery`, and `sharp` use a receive-only video transceiver. `original` requires `features.displayOriginal` and uses a data channel. |
-| `displayAlive` | `id` | Renew the visible viewing lease. The PC ends it after four seconds without renewal. |
+| `displayAlive` | `id` | Renew the visible viewing lease every second while visible. After four seconds without a renewal it expires. A late renewal cannot restart it. |
 | `displayStop` | `id` | Stop only the matching viewer owned by this session. |
-| `displayFocus` | `id` | Move the pointer to the selected monitor. Also requires Windows input permission. |
+| `displayFocus` | `id` | Move the pointer to the selected monitor. Also requires Windows input permission. Selecting a monitor does not move the pointer. |
+| `displayTap` | `id`, `x`, `y` | With `features.displayTap`, post a left click. Nearby taps within the PC's double-click interval count as a double-click. |
+| `displayTouch` | `id`, `op`, `x`, `y` | With `features.displayTouch`, send `rightClick`, `scrollStart`, `dragStart`, `move`, `end` or `cancel`. (`smartZoom` is accepted on the wire when `features.displayTransform` is set, and ignored on Windows.) |
+| `displayTransform` | `id`, `phase`, `x`, `y`, `scale`, `rotation` | With `features.displayTransform`, send `begin`, `change` or `end` for a two-finger transform (Windows applies zoom via Ctrl+wheel and ignores rotation). |
 
 | PC message | Fields | Meaning |
 | --- | --- | --- |
@@ -339,18 +375,42 @@ access by themselves.
 | `displayRequest` | `id`, `state`, optional `message` | `pending`, `allowed`, `denied`, `expired`, `cancelled`, or `error`. Approval enables listing, not automatic viewing. |
 | `displayState` | `id`, `state`, optional `sdp`, optional `message` | `connecting`, `answer` with SDP, `streaming`, `stopped`, or `error`. `streaming` means native capture was requested; the phone should wait for video playback before showing it as live. |
 
-The peer connection uses direct local IPv4/IPv6 ICE candidates, including
-usable VPN interfaces. WinPalm does not use
-external STUN/TURN services or cloud relays. A TCP-only reverse proxy cannot
-carry the media path, and the network or VPN must allow direct UDP traffic to
-the PC. WebRTC encrypts media automatically, but HTTP signaling remains
-vulnerable to on-path modification.
+Display input requires Windows input permission and the current viewing lease.
+`id` is the viewer's `displayStart` request, never a native display ID. Both
+axes are absolute fractions in `[0, 1)` from the top left of the PC picture
+before phone zoom, pan and rotation. A scroll stays anchored at its start.
+`move` may skip intermediate positions; `end` includes the final position.
+`cancel` releases without moving. `move` and `end` without a matching start
+are ignored. The host cancels held input on capture replacement, stop, release,
+permission loss or six seconds without a contact update, even if heartbeats
+continue.
+
+`displayTransform` uses the **initial** midpoint as `x`, `y` throughout.
+`scale` is the positive distance ratio since the start (1 at rest) and
+`rotation` is cumulative degrees counterclockwise (0 at rest). Each sample
+includes both totals so intermediate changes may be dropped. `end` applies the
+final sample and ends both axes. `displayTouch` with `op: "cancel"` interrupts
+both without applying a pending change. Changes and ends cannot start a
+transform or retarget another display. On Windows, zoom maps to Ctrl+wheel and
+rotation and `smartZoom` are ignored. This is not a virtual touch digitizer.
+
+The phone sends its offer as soon as it sets the local description, while ICE
+gathering continues. The PC uses ICE Lite and includes its direct local
+IPv4/IPv6 candidates (including usable VPN interfaces) in the answer. The
+browser initiates connectivity checks, so the PC learns the phone's address
+even when the offer has no candidates. No second offer or candidate messages
+are needed. WinPalm does not use external STUN/TURN services or cloud relays.
+A TCP-only reverse proxy cannot carry the media path, and the network or VPN
+must allow direct UDP traffic to the PC. WebRTC encrypts media automatically,
+but HTTP signaling remains vulnerable to on-path modification.
 
 Only one viewer can be active. Revocation, pause, lock, sleep, disconnect,
 expired lease, monitor removal, or capture failure ends that viewer. The phone
-tears down its peer and clears video on deactivation, hiding, or disconnect;
-resuming requires another View action. Selecting a monitor does not move the
-pointer. There is no desktop audio stream.
+tears down its peer and clears video on deactivation, hiding, or disconnect.
+Pinning the preview lets the same viewer stay active on other WinPalm tabs
+while the page is visible. After stopping, resuming requires another View
+action. Selecting a monitor does not move the pointer. There is no desktop
+audio stream.
 
 Refreshing the display list keeps an allowed active view. Overlapping native
 queries are coalesced and answer the newest client request; immediate repeat
@@ -413,8 +473,12 @@ storage stays the source of truth; the PC stores the object as it is.
   are preserved. The resulting setup is saved as this device's own with a new
   `updatedAt`. Selections exceeding keyboard or backup-size limits are rejected
   before any changes are applied.
-- Deck pages and buttons are shared by the PC, rather than stored in each
-  device's settings. Only the device's Deck button size needs copying.
+- Deck pages, app links and buttons are shared by the PC. Deck button size
+  and Follow active app can be copied; the selected page and pin stay local.
+- Quick Actions are a separate device preference: `showQuickActions` and
+  `quickActions`, an ordered list of up to five `{label, action}` entries.
+  Each tap sends an ordinary `action` (`keys`, `system`, `media`, `app`,
+  `shortcut` or `mouse`). Loading or copying a row never runs its actions.
 
 These messages are allowed while input is paused.
 
@@ -428,3 +492,5 @@ app windows and `quit` requests a graceful close. Keyboard backlight media
 messages return an unsupported-hardware notice. Brightness uses WMI for an
 active internal panel, then DDC/CI for a supported external display. Fast
 forward and rewind use Windows app commands and depend on the player.
+`displayTransform` rotation and `displayTouch` `smartZoom` are ignored on
+Windows, matching binary frame `0x05`.

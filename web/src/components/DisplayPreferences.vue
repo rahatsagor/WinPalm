@@ -5,6 +5,7 @@ import { displayControls, setViewingQuality } from '@/lib/screen'
 import { settings } from '@/lib/settings'
 import RangeRow from './RangeRow.vue'
 import Segmented from './Segmented.vue'
+import Toggle from './Toggle.vue'
 
 withDefaults(defineProps<{ showLayout?: boolean }>(), { showLayout: true })
 const emit = defineEmits<{ qualitySelected: [] }>()
@@ -27,6 +28,22 @@ const qualities = [
       { value: 'keyboard', label: 'Keyboard' },
     ]"
   />
+  <template v-if="state.features.displayTap">
+    <Toggle
+      v-model="settings.fullscreenTouch"
+      label="Fullscreen touch"
+      :hint="!state.features.permission
+        ? 'Windows is blocking remote input on the PC. Check WinPalm permissions on the PC.'
+        : state.features.displayTouch
+          ? 'Tap to click, double-tap to open, swipe to scroll. Hold and lift to right-click, or hold and move to drag.'
+          : 'Tap the fullscreen picture to click on the PC. Use the Touch button to switch this off while watching.'"
+    />
+    <Toggle
+      v-model="settings.displayTapToClick"
+      label="Tap display to click"
+      hint="Also click on the smaller picture in Display. Tapping a floating preview always opens Display instead."
+    />
+  </template>
   <fieldset class="mt-3 min-w-0">
     <legend class="mb-2 text-[15px] font-medium">Viewing quality</legend>
     <button
@@ -59,6 +76,12 @@ const qualities = [
     :format="(value) => `${Math.round(value * 100)}%`"
   />
   <p class="mt-3 text-[13px] leading-relaxed text-muted">
-    Pinch or drag to look around the preview. Use the trackpad or keyboard to control the PC.
+    <template v-if="state.features.displayTransform">
+      With Touch on, pinch with two fingers to zoom in supported PC apps.
+      Switch to View only to pinch and pan just the picture.
+    </template>
+    <template v-else>Pinch to zoom and drag to look around.</template>
+    The fullscreen zoom and rotation buttons only change the picture on this device. Tap the angle to turn it upright.
   </p>
+  <p class="mt-2 text-[13px] leading-relaxed text-muted">Pin a live preview to see it on other tabs, then drag it or tap its grip to switch corners.</p>
 </template>

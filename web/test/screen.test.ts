@@ -88,6 +88,35 @@ describe('receive-only display viewing', () => {
     expect(library.screen.status).toBe('connecting')
   })
 
+  it.each(['auto', 'original'] as const)('starts %s before ICE discovery is complete without duplicating the offer', async quality => {
+    vi.stubGlobal('RTCPeerConnection', class extends FakePeer { override iceGatheringState = 'gathering' })
+    const { settings } = await import('../src/lib/settings')
+    settings.displayQuality = quality
+    const socket = connect()
+    library.activateScreen(video, document.createElement('canvas'))
+    list(socket)
+    const started = library.startViewing()
+    await vi.advanceTimersByTimeAsync(0)
+    const offers = () => socket.sent.filter(m => m.t === 'displayStart')
+    expect(offers()).toMatchObject([{ quality }])
+    const rtc = FakePeer.all[0]!
+    rtc.iceGatheringState = 'complete'
+    rtc.dispatchEvent(new Event('icegatheringstatechange'))
+    await started
+    expect(offers()).toHaveLength(1)
+  })
+
+  it('does not signal a viewer stopped while the browser was creating its offer', async () => {
+    const socket = connect()
+    library.activateScreen(video)
+    list(socket)
+    const started = library.startViewing()
+    library.stopViewing()
+    await started
+    expect(FakePeer.all[0]!.closed).toBe(true)
+    expect(socket.sent.some(m => m.t === 'displayStart' || m.t === 'displayAlive')).toBe(false)
+  })
+
   it('sets zero playout delay hints on incoming video receivers when supported', async () => {
     const socket = connect()
     library.activateScreen(video)
@@ -246,6 +275,33 @@ describe('receive-only display viewing', () => {
     expect(reconnected.sent.filter(message => message.t === 'displayStart')).toHaveLength(1)
   })
 
+  it('keeps buffered video from reenabling clicks or extending an interrupted video connection', async () => {
+    const socket = connect()
+    connection.state.features.displayTap = true
+    library.activateScreen(video)
+    list(socket)
+    await library.startViewing()
+    const rtc = FakePeer.all[0]!
+    const change = (state: string) => { rtc.connectionState = state; rtc.onconnectionstatechange!() }
+    rtc.ontrack!({ track: { stop: vi.fn() }, streams: [Object.assign(new MediaStream(), { getTracks: () => [] })] })
+    video.dispatchEvent(new Event('playing'))
+    change('disconnected')
+    change('connecting')
+    video.dispatchEvent(new Event('playing'))
+    expect(library.screen.message).toContain('interrupted')
+    expect(library.tapDisplay(0.5, 0.5)).toBe(false)
+    library.focusDisplay()
+    expect(socket.sent.filter(m => m.t === 'displayTap' || m.t === 'displayFocus')).toHaveLength(0)
+    change('connected')
+    expect(library.tapDisplay(0.5, 0.5)).toBe(true)
+    change('disconnected')
+    vi.advanceTimersByTime(4000)
+    change('connecting')
+    change('disconnected')
+    vi.advanceTimersByTime(1000)
+    expect(rtc.closed).toBe(true)
+  })
+
   it('ignores a late answer, stop, and track from the previous viewer', async () => {
     const socket = connect()
     library.activateScreen(video)
@@ -266,6 +322,25 @@ describe('receive-only display viewing', () => {
     expect(video.srcObject).toBeNull()
   })
 
+  it('keeps embedded controls held across a display list refresh and releases them on leaving', async () => {
+    const socket = connect()
+    const { Key, keyDown, keyUp } = await import('../src/lib/input')
+    const releases = () => socket.sent.filter(message => message.t === 'release')
+    library.activateScreen(video)
+    list(socket)
+    keyDown(1, Key.A)
+    library.refreshDisplays()
+    list(socket)
+    keyUp(1)
+    expect(releases()).toHaveLength(0)
+    expect(socket.sent.filter(message => message.t === 'key').map(message => message.down)).toEqual([true, false])
+
+    keyDown(2, Key.A)
+    library.deactivateScreen()
+    library.deactivateScreen()
+    expect(releases()).toHaveLength(1)
+  })
+
   it('releases video and stops renewing its lease when the cached page deactivates', async () => {
     const socket = connect()
     library.activateScreen(video)
@@ -273,9 +348,10 @@ describe('receive-only display viewing', () => {
     await library.startViewing()
     vi.advanceTimersByTime(2_100)
     expect(socket.sent.filter(message => message.t === 'displayAlive')).toHaveLength(3)
+    const before = socket.sent.length
     library.deactivateScreen()
     expect(FakePeer.all[0]!.closed).toBe(true)
-    expect(socket.sent.filter(message => message.t === 'displayStop')).toHaveLength(1)
+    expect(socket.sent.slice(before).map(message => message.t)).toEqual(['displayStop', 'release'])
     vi.advanceTimersByTime(2_100)
     expect(socket.sent.filter(message => message.t === 'displayAlive')).toHaveLength(3)
   })
@@ -295,13 +371,14 @@ describe('receive-only display viewing', () => {
     expect(library.screen.status).toBe('ready')
   })
 
-  it.each(['pause', 'revoke', 'disconnect'] as const)('stops promptly on %s', async reason => {
+  it.each(['pause', 'revoke', 'disconnect', 'restart'] as const)('stops promptly on %s', async reason => {
     const socket = connect()
     library.activateScreen(video)
     list(socket)
     await library.startViewing()
     if (reason === 'pause') socket.receive({ t: 'paused', paused: true })
     else if (reason === 'revoke') socket.receive({ t: 'displayAccess', allowed: false })
+    else if (reason === 'restart') socket.receive({ t: 'bye', reason: 'Restarting.', reconnect: true })
     else socket.drop()
     expect(FakePeer.all[0]!.closed).toBe(true)
     expect(video.srcObject).toBeNull()

@@ -22,6 +22,7 @@ export const SYSTEM: Record<SystemAction, Meta> = {
   hideApp: { label: 'Minimize app', symbol: 'eye-off', group: 'Windows & Desktops' },
   quitApp: { label: 'Close app', symbol: 'power', group: 'Windows & Desktops' },
   spotlight: { label: 'Windows Search', symbol: 'search', group: 'System' },
+  findPointer: { label: 'Find Pointer', symbol: 'locate', group: 'System' },
   emojiPicker: { label: 'Emoji & Symbols', symbol: 'smile', group: 'System' },
   screenshot: { label: 'Screenshot', symbol: 'camera', group: 'System' },
   screenshotArea: { label: 'Screenshot Area', symbol: 'scan', group: 'System' },
@@ -108,30 +109,54 @@ export function defaultAction(kind: Action['kind']): Action {
 
 const APP_OPS: Record<AppOp, string> = { open: 'Open', toggle: 'Show or hide', hide: 'Minimize', quit: 'Quit' }
 const CLICKS: Record<MouseButton, string> = { left: 'click', right: 'right-click', middle: 'middle click', back: 'back click', forward: 'forward click' }
+const own = <T,>(record: Record<string, T>, key: string): T | undefined => (Object.hasOwn(record, key) ? record[key] : undefined)
 
 /** "Click", "Right-click", "Double-click", "Double right-click"… */
 function mouseLabel(button: MouseButton, clicks: number): string {
-  const name = CLICKS[button] ?? `${button} click`
+  const name = own(CLICKS, button) ?? `${button} click`
   if (clicks <= 1) return name[0]!.toUpperCase() + name.slice(1)
   return `${clicks === 2 ? 'Double' : 'Triple'}${button === 'left' ? '-' : ' '}${name}`
 }
 
-export function describe(action: Action | null, labels: LabelMap, apps?: Map<string, string>): string {
+function fallbackAppName(id: string): string {
+  const builtins: Record<string, string> = {
+    'builtin:explorer': 'File Explorer',
+    'builtin:browser': 'Browser',
+    'builtin:terminal': 'Terminal',
+    'builtin:notepad': 'Notepad',
+    'builtin:calculator': 'Calculator',
+    'builtin:settings': 'Settings',
+  }
+  if (builtins[id]) return builtins[id]
+  if (id.startsWith('builtin:')) return id.slice(8).replace(/^./, (c) => c.toUpperCase())
+  if (id.startsWith('app:')) return 'App'
+  if (id.startsWith('aumid:')) {
+    const body = id.slice(6).split(/[\\!_]/)[0] ?? ''
+    return body.split('.').pop() || 'App'
+  }
+  return id.split('.').pop() || 'app'
+}
+
+export function describe(action: Action | null, labels: LabelMap, apps?: Map<string, string>, style: 'full' | 'short' = 'full'): string {
   if (!action) return 'Nothing'
   switch (action.kind) {
     case 'keys':
       return comboLabel(action.code, action.mods, labels)
     case 'system':
-      return SYSTEM[action.name]?.label ?? action.name
+      return own(SYSTEM, action.name)?.label ?? action.name
     case 'media':
-      return MEDIA[action.key]?.label ?? action.key
-    case 'app':
-      return `${APP_OPS[action.op ?? 'toggle']} ${apps?.get(action.id) ?? (action.id.split('.').pop() || 'app')}`
+      return own(MEDIA, action.key)?.label ?? action.key
+    case 'app': {
+      const name = apps?.get(action.id) ?? fallbackAppName(action.id)
+      if (style === 'short' && action.op !== 'quit' && action.op !== 'hide') return name
+      return `${own(APP_OPS, action.op ?? 'toggle') ?? 'Show or hide'} ${name}`
+    }
     case 'text':
       return action.text ? `Type “${action.text.length > 18 ? `${action.text.slice(0, 18)}…` : action.text}”` : 'Type text'
     case 'url':
       return action.url.replace(/^https?:\/\//, '')
     case 'shortcut':
+      if (style === 'short' && action.name) return action.name
       return action.name ? `Automation “${action.name}”` : 'Run automation'
     case 'mouse':
       return mouseLabel(action.button, action.clicks ?? 1)
@@ -147,10 +172,64 @@ export function describe(action: Action | null, labels: LabelMap, apps?: Map<str
 export function actionSymbol(action: Action): string {
   switch (action.kind) {
     case 'system':
-      return SYSTEM[action.name]?.symbol ?? 'laptop'
+      return own(SYSTEM, action.name)?.symbol ?? 'laptop'
     case 'media':
-      return MEDIA[action.key]?.symbol ?? 'music'
+      return own(MEDIA, action.key)?.symbol ?? 'music'
     default:
       return ACTION_KINDS.find((k) => k.kind === action.kind)?.symbol ?? 'zap'
+  }
+}
+
+// Shared by Deck, gestures and device settings. Keep validation independent
+// of the live connection so it also works when loading local preferences.
+export const ACTION_LIMITS = { text: 4096, name: 512, steps: 64, depth: 3, delayMs: 10_000 }
+const encoder = new TextEncoder()
+const tooLong = (text: string, limit = ACTION_LIMITS.text) => encoder.encode(text).length > limit
+
+/** Returns a problem with the action, or '' when it can be saved. */
+export function actionProblem(action: Action, depth = 0): string {
+  if (!action || typeof action !== 'object') return 'Choose an action.'
+  switch (action.kind) {
+    case 'keys':
+      if (!Number.isInteger(action.code) || action.code < 0 || action.code > 0xff) return 'Pick a key.'
+      if (action.char !== undefined && (typeof action.char !== 'string' || tooLong(action.char, 16))) return 'Choose a valid shortcut character.'
+      return !Number.isInteger(action.mods) || action.mods < 0 || action.mods > 0xffff || (action.mods & ~0x1f) !== 0 ? 'Choose valid modifiers.' : ''
+    case 'text':
+      if (typeof action.text !== 'string' || !action.text) return 'Enter the text to type.'
+      if (action.enter !== undefined && typeof action.enter !== 'boolean') return 'Choose whether to press Enter.'
+      return tooLong(action.text) ? 'The text is too long.' : ''
+    case 'shell':
+      if (typeof action.command !== 'string' || !action.command.trim()) return 'Enter a command.'
+      return tooLong(action.command) ? 'The command is too long.' : ''
+    case 'url':
+      if (typeof action.url !== 'string') return 'Enter a full link.'
+      if (tooLong(action.url)) return 'The link is too long.'
+      return /^[a-z][a-z0-9+.-]*:\S+/i.test(action.url.trim()) ? '' : 'Enter a full link, like https://example.com.'
+    case 'app':
+      return typeof action.id === 'string' && action.id && !tooLong(action.id, ACTION_LIMITS.name) && (action.op === undefined || ['open', 'toggle', 'hide', 'quit'].includes(action.op)) ? '' : 'Choose an app.'
+    case 'shortcut':
+      if (typeof action.name !== 'string' || !action.name.trim()) return 'Enter the name of an automation saved on the PC.'
+      return tooLong(action.name, ACTION_LIMITS.name) ? 'The automation name is too long.' : ''
+    case 'delay':
+      return Number.isInteger(action.ms) && action.ms >= 0 && action.ms <= ACTION_LIMITS.delayMs ? '' : 'Waits are limited to 10 seconds.'
+    case 'mouse':
+      return ['left', 'right', 'middle', 'back', 'forward'].includes(action.button) && Number.isInteger(action.clicks ?? 1) && (action.clicks ?? 1) >= 1 && (action.clicks ?? 1) <= 3 ? '' : 'Use one to three clicks and a mouse button.'
+    case 'sequence': {
+      if (!Array.isArray(action.steps)) return 'Add at least one step.'
+      if (depth >= ACTION_LIMITS.depth - 1 && action.steps.some((s) => s?.kind === 'sequence')) return 'Sequences can only be nested a few levels deep.'
+      if (action.steps.length === 0) return 'Add at least one step.'
+      if (action.steps.length > ACTION_LIMITS.steps) return `Sequences are limited to ${ACTION_LIMITS.steps} steps.`
+      for (const [i, step] of action.steps.entries()) {
+        const problem = actionProblem(step, depth + 1)
+        if (problem) return `Step ${i + 1}: ${problem}`
+      }
+      return ''
+    }
+    case 'media':
+      return typeof action.key === 'string' && Object.hasOwn(MEDIA, action.key) ? '' : 'Choose a media key.'
+    case 'system':
+      return typeof action.name === 'string' && Object.hasOwn(SYSTEM, action.name) ? '' : 'Choose a PC action.'
+    default:
+      return 'Choose an action supported by this version of WinPalm.'
   }
 }

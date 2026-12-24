@@ -108,6 +108,23 @@ describe('MediaView', () => {
     view.unmount()
   })
 
+  it('ends seeking on capture loss and stops repeating volume when the slider appears', async () => {
+    const { socket, view } = await mediaView()
+    const rewind = view.get('button[aria-label="Rewind"]').element
+    pointer(rewind, 'pointerdown', 1)
+    pointer(rewind, 'lostpointercapture', 1)
+    expect(mediaSent(socket)).toEqual(['rewind down', 'rewind up'])
+    pointer(rewind, 'pointerup', 1)
+    const louder = view.get('button[aria-label="Volume up"]').element
+    pointer(louder, 'pointerdown', 2)
+    socket.receive({ t: 'volume', value: 0.5, muted: false })
+    await nextTick()
+    expect(louder.isConnected).toBe(false)
+    vi.advanceTimersByTime(900)
+    expect(mediaSent(socket)).toEqual(['rewind down', 'rewind up', 'volumeUp click'])
+    view.unmount()
+  })
+
   it('stops repeating media keys and clears the held control when the PC pauses', async () => {
     const { socket, view } = await mediaView()
     const brighter = view.find('button[aria-label="Display brightness up"]').element
@@ -145,6 +162,46 @@ describe('MediaView', () => {
     vi.advanceTimersByTime(500)
     expect(mediaSent(socket)).toHaveLength(atPause)
     stop()
+  })
+
+  it('keeps the final slider position over a delayed echo and never unmutes after Mute', async () => {
+    const { socket, view } = await mediaView()
+    socket.receive({ t: 'volume', value: 0.25, muted: false })
+    await nextTick()
+    const slider = view.get('input[aria-label="Volume"]')
+    await slider.setValue('0.4')
+    await slider.setValue('0.7')
+    socket.receive({ t: 'volume', value: 0.4, muted: false })
+    await vi.advanceTimersByTimeAsync(80)
+    const updates = () => socket.sent.filter(m => m.t === 'volume')
+    expect(updates().at(-1)).toMatchObject({ value: 0.7, muted: false })
+    expect(slider.attributes('aria-valuetext')).toBe('70%')
+
+    await slider.setValue('0.5')
+    await slider.setValue('0.45')
+    await view.get('button[aria-label="Mute"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(100)
+    expect(updates().at(-1)).toMatchObject({ value: 0.45, muted: true })
+    view.unmount()
+  })
+
+  it.each(['pause', 'volumeUnavailable'])('drops pending volume changes on %s', async (reason) => {
+    const { socket, view } = await mediaView()
+    socket.receive({ t: 'volume', value: 0.25, muted: false })
+    await nextTick()
+    const slider = view.get('input[aria-label="Volume"]')
+    await slider.setValue('0.4')
+    await slider.setValue('0.7')
+    const updates = () => socket.sent.filter(m => m.t === 'volume')
+    const sent = updates().length
+    socket.receive(reason === 'pause' ? { t: 'paused', paused: true } : { t: 'volumeUnavailable' })
+    await nextTick()
+    socket.receive({ t: 'paused', paused: false })
+    socket.receive({ t: 'volume', value: 0.3, muted: true })
+    await vi.advanceTimersByTimeAsync(100)
+    expect(updates()).toHaveLength(sent)
+    expect(view.get<HTMLInputElement>('input[aria-label="Volume"]').element.value).toBe('0.3')
+    view.unmount()
   })
 
   it('leaves Tab, Shift+Tab and button activation to the browser and forwards modified Tab and letters', async () => {

@@ -264,6 +264,30 @@ describe('copying from another device', () => {
     expect(saves(socket)).toHaveLength(0)
   })
 
+  it('copies the ordered Quick Actions separately from the rest of the trackpad settings', async () => {
+    const socket = connect()
+    const quickActions = [
+      { label: 'Explorer', action: { kind: 'app', id: 'explorer.exe', op: 'open' } },
+      { label: '', action: { kind: 'system', name: 'findPointer' } },
+    ]
+    const result = await preview(socket, { showQuickActions: true, quickActions, pointerSpeed: 4 })
+    expect(prefs.settings.showQuickActions).toBe(false)
+    expect(sync.copyFrom(result, { categories: ['quickActions'], keyboards: [] })).toBe(true)
+    expect(prefs.settings.quickActions).toEqual(quickActions)
+    expect(prefs.settings.pointerSpeed).toBe(prefs.defaultSettings().pointerSpeed)
+    expect(saves(socket)[0]).toMatchObject({ settings: { settings: { quickActions, showQuickActions: true } } })
+  })
+
+  it('copies the fullscreen touch preference without changing how the smaller preview behaves', async () => {
+    const socket = connect()
+    prefs.settings.displayTapToClick = true
+    const result = await preview(socket, { fullscreenTouch: false })
+    expect(sync.copyFrom(result, { categories: ['display'], keyboards: [] })).toBe(true)
+    expect(prefs.settings.fullscreenTouch).toBe(false)
+    expect(prefs.settings.displayTapToClick).toBe(true)
+    expect(saves(socket).at(-1)).toMatchObject({ settings: { settings: { fullscreenTouch: false } } })
+  })
+
   it('copies only checked settings, keeps newer missing preferences and saves as this device’s own', async () => {
     const socket = connect()
     prefs.settings.keepAwake = false
@@ -504,4 +528,36 @@ describe('confirmed settings backups', () => {
     expect(sync.settingsBackup.error).toBe('')
     expect(saves(socket)).toHaveLength(1)
   })
+})
+
+async function loadLegacySettings(changes: Partial<typeof prefs.settings> = {}) {
+  // Compute the legacy WinPalm 1.0.0 signature using the default synced shape without the new toggles.
+  const withoutIds = (key: string, value: unknown) => (key === 'id' ? undefined : value)
+  const payload = sync.buildPayload({ ...prefs.defaultSettings(), theme: 'dark', ...changes })
+  const { fullscreenTouch: _ft, showQuickActions: _, quickActions: __, displayTapToClick: ___, simpleTyping: ____, deckFollowApp: _____, ...legacySettings } = payload.settings
+  const text = JSON.stringify(legacySettings) + JSON.stringify(payload.keyboards, withoutIds)
+  let hash = 0x811c9dc5
+  for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193)
+  localStorage.setItem('winpalm.settings', JSON.stringify({ theme: 'dark', ...changes }))
+  localStorage.setItem('winpalm.settingsSync', JSON.stringify({ updatedAt: NOW - 5000, hash: hash >>> 0 }))
+  await load()
+}
+
+it('accepts newer PC settings after upgrading an unchanged 1.0.0 client', async () => {
+  await loadLegacySettings()
+  expect(prefs.settings.theme).toBe('dark')
+  const socket = connect({
+    settings: { settings: { version: 1, settings: { theme: 'light' }, keyboards: [] }, updatedAt: NOW - 2000 },
+  })
+  await settle()
+  expect(saves(socket)).toHaveLength(0)
+  expect(prefs.settings.theme).toBe('light')
+})
+
+it.each(['displayTapToClick', 'simpleTyping', 'deckFollowApp'] as const)('keeps an unsynced change to %s during upgrade', async (key) => {
+  await loadLegacySettings({ [key]: true })
+  const socket = connect({
+    settings: { settings: { version: 1, settings: { theme: 'light' }, keyboards: [] }, updatedAt: NOW - 2000 },
+  })
+  expect(saves(socket)).toMatchObject([{ updatedAt: NOW, settings: { settings: { [key]: true } } }])
 })

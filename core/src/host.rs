@@ -11,11 +11,11 @@ use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::api::{
-    ApprovalRequest, ConnectedDevice, HostConfig, HostDelegate, HostError, HostEvent, LinkHost, PairingInfo,
-    VoiceUpdate,
+    ApprovalRequest, ConnectedDevice, DeckSummary, HostConfig, HostDelegate, HostError, HostEvent, LinkHost,
+    PairingInfo, VoiceUpdate,
 };
 use crate::auth::{self, Pairing, TrustStore, TrustedDevice};
-use crate::deck::Deck;
+use crate::deck::{Deck, MAX_DECK_FILE_BYTES};
 use crate::input::{Command, InputEngine, Interrupts, LayoutMap, Notice, SessionId, Tuning};
 use crate::prefs::DeviceSettings;
 use crate::protocol::{Features, KeyboardLayout, NoticeLevel, ServerMessage, VolumeState};
@@ -46,6 +46,7 @@ pub(crate) const STOPPED_SHARING: &str = "The PC stopped sharing.";
 pub(crate) struct LiveSession {
     pub info: ConnectedDevice,
     pub display_epoch: u64,
+    pub follows_active_app: bool,
     /// Authorizes HTTP requests (app icons) made on behalf of this session.
     pub key: String,
     pub tx: mpsc::UnboundedSender<Outgoing>,
@@ -63,6 +64,7 @@ pub(crate) struct State {
     pub deck_revision: u64,
     pub layout: Option<KeyboardLayout>,
     pub volume: Option<VolumeState>,
+    pub active_app: Option<String>,
     pub paused: bool,
     pub caps_lock: bool,
     pub sessions: HashMap<SessionId, LiveSession>,
@@ -80,7 +82,7 @@ pub(crate) struct Voices {
 
 pub(crate) struct Shared {
     pub displays: crate::display::DisplayHub,
-    pub config: RwLock<HostConfig>,
+    pub config: RwLock<Arc<HostConfig>>,
     pub delegate: Arc<dyn HostDelegate>,
     pub engine: Mutex<Sender<Command>>,
     pub interrupts: Arc<Interrupts>,
@@ -127,7 +129,7 @@ impl Shared {
         let deck = dir.as_ref().and_then(|d| load_deck(&d.join("deck.json"))).unwrap_or_default();
         Self {
             displays: crate::display::DisplayHub::default(),
-            config: RwLock::new(config),
+            config: RwLock::new(Arc::new(config)),
             delegate,
             engine: Mutex::new(engine.sender()),
             interrupts: engine.interrupts(),
@@ -146,6 +148,7 @@ impl Shared {
                 deck_revision: 0,
                 layout: None,
                 volume: None,
+                active_app: None,
                 paused: false,
                 caps_lock: false,
                 sessions: HashMap::new(),
@@ -165,8 +168,18 @@ impl Shared {
         self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    pub fn config(&self) -> HostConfig {
+    pub fn config(&self) -> Arc<HostConfig> {
         self.config.read().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    pub fn follow_active_app(&self, session: SessionId, enabled: bool) {
+        let mut state = self.state();
+        let app_id = enabled.then(|| state.active_app.clone());
+        let Some(live) = state.sessions.get_mut(&session) else { return };
+        live.follows_active_app = enabled;
+        if let Some(app_id) = app_id {
+            let _ = live.tx.send(Outgoing::Message(ServerMessage::ActiveApp { app_id }));
+        }
     }
 
     pub fn next_id(&self) -> u64 {
@@ -268,16 +281,37 @@ impl Shared {
         self.interrupts.should_stop(session) || !self.state().sessions.contains_key(&session)
     }
 
-    pub fn features(&self, secure: bool) -> Features {
-        let config = self.config();
+    fn features_with(config: &HostConfig, permission: bool, window_moves: bool, secure: bool) -> Features {
         Features {
             voice: config.voice_available,
             shell: config.allow_shell,
             secure,
-            permission: (self.permission)(),
+            permission,
             display: config.display_enabled,
             display_requests: true,
             display_original: true,
+            display_tap: true,
+            display_touch: true,
+            display_transform: true,
+            window_moves,
+            active_app: true,
+            find_pointer: true,
+        }
+    }
+
+    pub fn features(&self, secure: bool) -> Features {
+        let config = self.config();
+        Self::features_with(&config, (self.permission)(), self.delegate.supports_window_moves(), secure)
+    }
+
+    pub fn send_features(&self) {
+        let config = self.config();
+        let permission = (self.permission)();
+        let window_moves = self.delegate.supports_window_moves();
+        let sessions: Vec<_> = self.state().sessions.values().map(|s| (s.tx.clone(), s.info.secure)).collect();
+        for (tx, secure) in sessions {
+            let features = Self::features_with(&config, permission, window_moves, secure);
+            let _ = tx.send(Outgoing::Message(ServerMessage::Features { features }));
         }
     }
 
@@ -760,7 +794,7 @@ impl CoreHost {
 
     pub fn update_config(&self, config: HostConfig) {
         let previous = self.shared.config();
-        *self.shared.config.write().unwrap_or_else(|p| p.into_inner()) = config.clone();
+        *self.shared.config.write().unwrap_or_else(|p| p.into_inner()) = Arc::new(config.clone());
         self.shared.housekeeping_wake.notify_one();
         if previous.allow_shell && !config.allow_shell {
             self.shared.interrupts.cancel_shell();
@@ -782,21 +816,7 @@ impl CoreHost {
             || previous.voice_available != config.voice_available
             || previous.display_enabled != config.display_enabled
         {
-            let permission = (self.shared.permission)();
-            let sessions: Vec<_> =
-                self.shared.state().sessions.values().map(|s| (s.tx.clone(), s.info.secure)).collect();
-            for (tx, secure) in sessions {
-                let features = Features {
-                    voice: config.voice_available,
-                    shell: config.allow_shell,
-                    secure,
-                    permission,
-                    display: config.display_enabled,
-                    display_requests: true,
-                    display_original: true,
-                };
-                let _ = tx.send(Outgoing::Message(ServerMessage::Features { features }));
-            }
+            self.shared.send_features();
         }
         if previous.link_host != config.link_host || previous.host_name != config.host_name {
             if self.is_running() {
@@ -1019,6 +1039,18 @@ impl CoreHost {
         self.shared.broadcast(ServerMessage::AppsChanged);
     }
 
+    pub fn set_active_app(&self, id: Option<String>) {
+        let id = id.filter(|id| crate::deck::valid_app_id(id));
+        let mut state = self.shared.state();
+        if state.active_app == id {
+            return;
+        }
+        state.active_app.clone_from(&id);
+        for live in state.sessions.values().filter(|live| live.follows_active_app) {
+            let _ = live.tx.send(Outgoing::Message(ServerMessage::ActiveApp { app_id: id.clone() }));
+        }
+    }
+
     pub fn set_input_timing(&self, repeat_delay_ms: u32, repeat_interval_ms: u32, double_click_ms: u32) {
         let defaults = Tuning::default();
         let ms = |v: u32, lo: u64, hi: u64| Duration::from_millis((v as u64).clamp(lo, hi));
@@ -1030,23 +1062,12 @@ impl CoreHost {
         }));
     }
 
-    /// Accessibility permission was granted or revoked.
+    /// Input permission was granted or revoked (e.g. UAC/elevated window).
     pub fn permission_changed(&self) {
-        let permission = (self.shared.permission)();
-        let config = self.shared.config();
-        let sessions: Vec<_> = self.shared.state().sessions.values().map(|s| (s.tx.clone(), s.info.secure)).collect();
-        for (tx, secure) in sessions {
-            let features = Features {
-                voice: config.voice_available,
-                shell: config.allow_shell,
-                secure,
-                permission,
-                display: config.display_enabled,
-                display_requests: true,
-                display_original: true,
-            };
-            let _ = tx.send(Outgoing::Message(ServerMessage::Features { features }));
+        if !(self.shared.permission)() {
+            self.shared.displays.interrupt_input(&self.shared);
         }
+        self.shared.send_features();
     }
 
     /// Only native Windows settings can grant this capability. An unremembered
@@ -1174,6 +1195,15 @@ impl CoreHost {
         self.shared.displays.failed(&self.shared, session, generation, &message);
     }
 
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn set_display_target(&self, session: u64, generation: u64, display_id: Option<u64>) {
+        self.shared.displays.set_target(&self.shared, session, generation, display_id);
+    }
+
+    pub fn can_move_window(&self, session: u64) -> bool {
+        !self.shared.should_stop(session) && (self.shared.permission)()
+    }
+
     /// Lock, sleep, or native permission revocation ends viewing without
     /// preventing the existing input controls from reconnecting afterward.
     pub fn suspend_display(&self) {
@@ -1229,16 +1259,29 @@ impl CoreHost {
     }
 
     pub fn deck_json(&self) -> String {
-        serde_json::to_string_pretty(&self.shared.state().deck).unwrap_or_default()
+        // Formatted outside the state lock, which every device's session needs.
+        let deck = self.shared.state().deck.clone();
+        let pretty = serde_json::to_string_pretty(&deck).unwrap_or_default();
+        // Deeply nested decks grow several times when indented; keep the export importable.
+        if pretty.len() < MAX_DECK_FILE_BYTES { pretty } else { serde_json::to_string(&deck).unwrap_or_default() }
+    }
+
+    pub fn deck_summary(&self) -> DeckSummary {
+        let state = self.shared.state();
+        let pages = &state.deck.pages;
+        DeckSummary { pages: pages.len() as u32, buttons: pages.iter().map(|page| page.tiles.len() as u32).sum() }
     }
 
     pub fn set_deck_json(&self, json: String) -> Result<(), HostError> {
-        let deck: Deck = serde_json::from_str(&json).map_err(|e| HostError::new(format!("invalid deck: {e}")))?;
+        if json.len() > MAX_DECK_FILE_BYTES {
+            return Err(HostError::new("That deck file is too large."));
+        }
+        let deck = crate::deck::parse(&json).map_err(|e| HostError::new(e.to_string()))?;
         server::save_deck(&self.shared, deck).map_err(|e| HostError::new(e.to_string()))
     }
 
-    pub fn reset_deck(&self) {
-        let _ = server::save_deck(&self.shared, Deck::default());
+    pub fn reset_deck(&self) -> Result<(), HostError> {
+        server::save_deck(&self.shared, Deck::default()).map_err(|e| HostError::new(e.to_string()))
     }
 
     /// The CA certificate (DER) to install on devices for trusted HTTPS.

@@ -45,6 +45,31 @@ impl HostDelegate for Desktop {
     fn app_action(&self, id: String, op: AppOp, session: u64) -> bool {
         self.call("appAction", json!({"id":id,"op":op,"session":session})).unwrap_or(false)
     }
+    fn supports_window_moves(&self) -> bool {
+        self.call("supportsWindowMoves", Value::Null).unwrap_or(false)
+    }
+    fn window_displays(&self, app_id: Option<String>) -> WindowDisplayList {
+        self.call("windowDisplays", json!({"appId":app_id})).unwrap_or_default()
+    }
+    fn move_window(&self, session: u64, app_id: String, display_id: String) -> Option<String> {
+        let Some(result): Option<Value> =
+            self.call("moveWindow", json!({"session":session,"appId":app_id,"displayId":display_id}))
+        else {
+            return Some("Windows couldn't move this window.".into());
+        };
+        if result.get("ok").and_then(Value::as_bool) == Some(true) {
+            None
+        } else {
+            Some(
+                result
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Windows couldn't move this window.")
+                    .to_string(),
+            )
+        }
+    }
     fn open_url(&self, url: String) -> bool {
         self.call("openUrl", json!(url)).unwrap_or(false)
     }
@@ -125,11 +150,23 @@ fn dispatch(request: Value) -> Result<Value, String> {
         });
         return Ok(Value::Null);
     }
+    if op == "inputEventMarker" {
+        return Ok(json!(crate::input_event_marker()));
+    }
+    if op == "maxDeckFileBytes" {
+        return Ok(json!(crate::max_deck_file_bytes()));
+    }
     // Never hold this lock across a host operation: callbacks may reenter.
     let host = HOST.lock().map_err(|_| "Host lock failed")?.clone().ok_or("Host has not been created")?;
     let text = |key: &str| request[key].as_str().unwrap_or_default().to_string();
     let id = || request["id"].as_u64().unwrap_or_default();
     match op {
+        "deckSummary" => Ok(json!(host.deck_summary())),
+        "activeApp" => {
+            host.set_active_app(request["appId"].as_str().map(str::to_string));
+            Ok(Value::Null)
+        }
+        "canMoveWindow" => Ok(json!(host.can_move_window(id()))),
         "actionAllowed" => Ok(json!(!host.is_paused() && host.connected_devices().iter().any(|d| d.session == id()))),
         "scanCodes" => Ok(json!(
             (0..=255)
@@ -248,12 +285,14 @@ fn dispatch(request: Value) -> Result<Value, String> {
             Ok(Value::Null)
         }
         "deck" => Ok(serde_json::from_str(&host.deck_json()).unwrap_or(Value::Null)),
+        "deckJson" => Ok(json!(host.deck_json())),
         "setDeck" => {
-            host.set_deck_json(request["deck"].to_string()).map_err(|e| e.to_string())?;
+            let raw = request["json"].as_str().map(str::to_string).unwrap_or_else(|| request["deck"].to_string());
+            host.set_deck_json(raw).map_err(|e| e.to_string())?;
             Ok(Value::Null)
         }
         "resetDeck" => {
-            host.reset_deck();
+            host.reset_deck().map_err(|e| e.to_string())?;
             Ok(Value::Null)
         }
         "certificate" => Ok(json!(base64::prelude::BASE64_STANDARD.encode(host.ca_certificate()))),
@@ -271,7 +310,7 @@ pub unsafe extern "C" fn winpalm_call(request: *const c_char) -> *mut c_char {
             return Err("Null request".to_string());
         }
         let bytes = unsafe { CStr::from_ptr(request).to_bytes() };
-        if bytes.len() > 4 * 1024 * 1024 {
+        if bytes.len() > 25 * 1024 * 1024 {
             return Err("Host request too large".into());
         }
         let request = serde_json::from_slice(bytes).map_err(|_| "Invalid JSON".to_string())?;

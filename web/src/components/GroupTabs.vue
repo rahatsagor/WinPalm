@@ -143,7 +143,7 @@ onBeforeUnmount(() => finish(false))
     @pointermove="move"
     @pointerup="up($event, true)"
     @pointercancel="up($event, false)"
-    @lostpointercapture="up($event, false)"
+    @lostpointercapture.self="up($event, false)"
   >
     <button
       v-for="item in items"
