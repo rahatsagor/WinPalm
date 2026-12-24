@@ -56,9 +56,9 @@ function ignored(event: KeyboardEvent): boolean {
   return event.isComposing || event.defaultPrevented || !!document.querySelector('[role="dialog"]') || editable(event.target)
 }
 
-// Browsers disagree on which Caps Lock events fire (Chrome and Safari on a Mac
-// send only keydown when it turns on and only keyup when it turns off), so
-// the lock state is watched instead of pairing key-downs with key-ups.
+// Browsers disagree on which Caps Lock events fire (some send only keydown when
+// it turns on and only keyup when it turns off), so the lock state is watched
+// instead of pairing key-downs with key-ups.
 function forwardCapsLock(event: KeyboardEvent, before: boolean | undefined) {
   if (ignored(event)) return
   event.preventDefault()

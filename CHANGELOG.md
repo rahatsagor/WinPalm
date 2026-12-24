@@ -2,6 +2,30 @@
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-25
+
+Control a Windows app directly from its mirrored picture, keep an eye on it while using other tabs, or move its window to another monitor.
+
+### Screen mirroring
+
+- Tap to click, hold for a right-click, drag, scroll or pinch to zoom in supported Windows apps. Switch fullscreen to **View only** to keep touches and hardware keys on the phone.
+- Rotate the picture without rotating the PC monitor. Pin and reposition a live preview across tabs. Close it to stop sharing.
+- Start video negotiation sooner and keep your selected display available during a refresh.
+
+### Trackpad, keyboard and Deck
+
+- Use **Find My Pointer** to highlight the cursor, dictate directly from Trackpad over trusted HTTPS, and choose your own Quick Actions on each phone.
+- Choose **Simple typing layout** for more trackpad space. Display keeps unsent drafts across tabs, and Live typing starts fresh after a remote click.
+- Let Deck follow the active app, pin a page, or start with PowerPoint and VS Code layouts. Move an app window to another display from Apps.
+- Load icons as they become visible and reuse them across reconnects. Home Screen shortcuts use a shorter PC name.
+
+### Pairing and reliability
+
+- By default, use the PC’s own input to approve requests or enable sensitive settings. Only enable **Let paired devices approve requests** if you trust every paired device.
+- WinPalm keeps phone settings when the paired-device list is unreadable. If a removal cannot be saved, Devices shows a warning and offers Retry. Keep WinPalm open until the warning clears.
+- Improved voice typing, hardware Caps Lock, gesture cancellation, HTTPS certificate recovery and reverse-proxy handling.
+- Older large Decks can be trimmed on the phone. Import and save errors explain what to change.
+
 ## [1.1.0] - 2026-11-28
 
 A phone can no longer approve its own access, and you can let paired devices

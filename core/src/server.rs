@@ -1,12 +1,15 @@
 //! The local server: one port that speaks HTTP and HTTPS, serves the web
 //! client and app icons, and upgrades `/ws` to the control WebSocket.
 
+use std::fmt::Write as _;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
@@ -41,7 +44,7 @@ const IDENTITY_CHECK: Duration = Duration::from_secs(60 * 60);
 const IDENTITY_RETRY: Duration = Duration::from_secs(60);
 /// Upper bound between background interface/trust checks when idle.
 /// Windows wakes housekeeping immediately on NetworkAddressChanged events.
-const HOUSEKEEPING_POLL: Duration = Duration::from_secs(60);
+const HOUSEKEEPING_POLL: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 60 });
 
 #[derive(Debug, thiserror::Error)]
 pub enum SaveError {
@@ -95,6 +98,8 @@ pub(crate) fn save_deck_version(
         state.deck_revision
     };
     shared.broadcast(ServerMessage::Deck { deck, revision });
+    drop(newest);
+    shared.emit(HostEvent::DeckChanged);
     Ok(revision)
 }
 
@@ -208,7 +213,7 @@ async fn housekeeping(
     mut identity_due: Instant,
     mut shutdown: watch::Receiver<bool>,
 ) {
-    let mut last_trust_retry = Instant::now();
+    let mut last_save_retry = Instant::now();
     loop {
         let now = Instant::now();
         let pairing_due = now + shared.state().pairing.expires_in(now).max(Duration::from_secs(1));
@@ -235,10 +240,10 @@ async fn housekeeping(
         if rotated || moved {
             shared.emit(HostEvent::PairingChanged);
         }
-        if last_trust_retry.elapsed() >= HOUSEKEEPING_POLL && shared.trust_unsaved() {
-            last_trust_retry = Instant::now();
+        if last_save_retry.elapsed() >= HOUSEKEEPING_POLL && shared.unsaved() {
+            last_save_retry = Instant::now();
             let saving = shared.clone();
-            let _ = tokio::task::spawn_blocking(move || saving.save_trust()).await;
+            let _ = tokio::task::spawn_blocking(move || saving.retry_unsaved()).await;
         }
     }
 }
@@ -350,6 +355,10 @@ pub(crate) struct Request {
 impl Request {
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+    }
+
+    fn header_values<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+        self.headers.iter().filter(move |(k, _)| k == name).map(|(_, v)| v.as_str())
     }
 
     pub fn last_header(&self, name: &str) -> Option<&str> {
@@ -518,16 +527,20 @@ async fn write_response<S: AsyncWrite + Unpin>(
     head_only: bool,
     keep_alive: bool,
 ) -> std::io::Result<()> {
+    let not_modified = response.status == 304;
     let mut head = format!(
-        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: {}\r\n\
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nConnection: {}\r\n\
 X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nX-Frame-Options: DENY\r\n\
 Content-Security-Policy: {CSP}\r\n",
         response.status,
         reason(response.status),
         response.content_type,
-        response.body.len(),
         if keep_alive { "keep-alive" } else { "close" }
     );
+    // A 304's Content-Length would describe the full representation.
+    if !not_modified {
+        write!(head, "Content-Length: {}\r\n", response.body.len()).expect("writing to a String cannot fail");
+    }
     for (name, value) in &response.headers {
         head.push_str(name);
         head.push_str(": ");
@@ -536,7 +549,7 @@ Content-Security-Policy: {CSP}\r\n",
     }
     head.push_str("\r\n");
     stream.write_all(head.as_bytes()).await?;
-    if !head_only && response.status != 304 {
+    if !head_only && !not_modified {
         stream.write_all(&response.body).await?;
     }
     stream.flush().await
@@ -726,6 +739,7 @@ async fn route(shared: &Arc<Shared>, request: &Request, secure: bool) -> Respons
             let config = shared.config();
             let body = serde_json::json!({
                 "name": config.computer_name,
+                "homeScreenName": config.home_screen_name(),
                 "version": config.app_version,
                 "protocol": crate::protocol::PROTOCOL_VERSION,
                 "secure": secure,
@@ -733,6 +747,7 @@ async fn route(shared: &Arc<Shared>, request: &Request, secure: bool) -> Respons
             Response::new(200, "application/json", body.to_string().into_bytes()).header("Cache-Control", "no-store")
         }
         "/api/icon" => icon(shared, request).await,
+        "/manifest.webmanifest" => app_manifest(&shared.config(), request).await,
         "/winpalm.crt" => {
             let der = shared.tls.read().unwrap_or_else(|p| p.into_inner()).as_ref().map(|id| id.ca_der.clone());
             match der {
@@ -744,6 +759,29 @@ async fn route(shared: &Arc<Shared>, request: &Request, secure: bool) -> Respons
         }
         _ => static_file(&shared.config().web_root, request).await,
     }
+}
+
+async fn app_manifest(config: &crate::api::HostConfig, request: &Request) -> Response {
+    let path = Path::new(&config.web_root).join("manifest.webmanifest");
+    let Ok(file) = tokio::fs::read(&path).await else {
+        return Response::text(404, "Not found");
+    };
+    let Ok(mut manifest) = serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&file) else {
+        return Response::text(404, "Not found");
+    };
+    if let Some(label) = config.home_screen_name() {
+        // Some launchers may use the full manifest name as the install label.
+        manifest.insert("name".into(), format!("{label} · WinPalm").into());
+        manifest.insert("short_name".into(), label.into());
+    }
+    let body = serde_json::to_vec(&manifest).expect("a JSON object can be serialized");
+    let etag = format!("\"{}\"", URL_SAFE_NO_PAD.encode(Sha256::digest(&body)));
+    let response = if etag_matches(request.header_values("if-none-match"), &etag) {
+        Response::new(304, content_type(&path), Vec::new())
+    } else {
+        Response::new(200, content_type(&path), body)
+    };
+    response.header("ETag", etag).header("Cache-Control", "no-cache")
 }
 
 async fn icon(shared: &Arc<Shared>, request: &Request) -> Response {
@@ -821,9 +859,74 @@ const MISSING_CLIENT: &str = "<!doctype html><meta name=viewport content=\"width
 <body style=\"font:16px system-ui;padding:2rem\"><h1>WinPalm</h1><p>The web client is missing from this build. \
 Run <code>bun run build</code> in <code>web/</code>.</p>";
 
+fn encoding_item(item: &str) -> (&str, bool) {
+    let mut parts = item.split(';');
+    let name = parts.next().unwrap_or_default().trim();
+    let mut accepted = true;
+    for parameter in parts {
+        let Some((name, value)) = parameter.split_once('=') else { continue };
+        if name.trim().eq_ignore_ascii_case("q") {
+            accepted = value.trim().parse::<f32>().is_ok_and(|q| q > 0.0);
+            break;
+        }
+    }
+    (name, accepted)
+}
+
+fn accepts_gzip<'a>(values: impl Iterator<Item = &'a str>) -> bool {
+    let mut gzip = None;
+    let mut wildcard = None;
+    for value in values {
+        for item in value.split(',') {
+            let (name, accepted) = encoding_item(item);
+            if name.eq_ignore_ascii_case("gzip") && gzip.is_none() {
+                gzip = Some(accepted);
+            } else if name == "*" && wildcard.is_none() {
+                wildcard = Some(accepted);
+            }
+        }
+    }
+    gzip.or(wildcard).unwrap_or(false)
+}
+
+/// `If-None-Match` uses weak comparison and may list several tags, as a
+/// browser or proxy holding more than one cached copy sends.
+fn etag_matches<'a>(mut values: impl Iterator<Item = &'a str>, etag: &str) -> bool {
+    let Some(first) = values.next() else { return false };
+    if first.trim_matches([' ', '\t']) == "*" {
+        return values.next().is_none();
+    }
+
+    std::iter::once(first).chain(values).any(|value| {
+        let mut quoted = false;
+        value
+            .split(|ch| {
+                // A comma inside an opaque tag is part of the tag.
+                if ch == '"' {
+                    quoted = !quoted;
+                }
+                ch == ',' && !quoted
+            })
+            .any(|tag| {
+                let tag = tag.trim_matches([' ', '\t']);
+                tag.strip_prefix("W/").unwrap_or(tag) == etag
+            })
+    })
+}
+
+fn compressible(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|e| e.to_str()).unwrap_or_default(),
+        "html" | "js" | "mjs" | "css" | "json" | "webmanifest" | "svg" | "txt"
+    )
+}
+
 async fn static_file(root: &str, request: &Request) -> Response {
     let root = Path::new(root);
     let not_found = || Response::text(404, "Not found");
+    if Path::new(&request.path).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("gz")) {
+        return not_found();
+    }
     let file = match resolve_static(root, &request.path) {
         Ok(file) => file,
         Err(()) => return not_found(),
@@ -836,27 +939,44 @@ async fn static_file(root: &str, request: &Request) -> Response {
         Some(_) => return not_found(),
         None => (index, true),
     };
-    let Ok(metadata) = tokio::fs::metadata(&path).await else {
+    let mut gzip_name = path.as_os_str().to_os_string();
+    gzip_name.push(".gz");
+    let gzip_path = PathBuf::from(gzip_name);
+    let gzip = compressible(&path)
+        && accepts_gzip(request.header_values("accept-encoding"))
+        && tokio::fs::metadata(&gzip_path).await.map(|m| m.is_file()).unwrap_or(false);
+    let served_path = if gzip { &gzip_path } else { &path };
+    let Ok(metadata) = tokio::fs::metadata(served_path).await else {
         return if shell {
-            Response::new(200, "text/html; charset=utf-8", MISSING_CLIENT.as_bytes().to_vec())
+            let response = Response::new(200, "text/html; charset=utf-8", MISSING_CLIENT.as_bytes().to_vec());
+            if compressible(&path) { response.header("Vary", "Accept-Encoding") } else { response }
         } else {
             not_found()
         };
     };
     let modified =
         metadata.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
-    let etag = format!("\"{:x}-{:x}\"", metadata.len(), modified);
+    let etag = format!("\"{:x}-{:x}{}\"", metadata.len(), modified, if gzip { "-gz" } else { "" });
     // The app shell can be served for a missing path under /assets/, and must
     // never be cached as if it were a hashed file.
     let hashed = !shell && request.path.starts_with("/assets/");
     let cache = if hashed { "public, max-age=31536000, immutable" } else { "no-cache" };
-    if request.header("if-none-match") == Some(etag.as_str()) {
-        return Response::new(304, content_type(&path), Vec::new()).header("ETag", etag).header("Cache-Control", cache);
+    let vary = compressible(&path);
+    if etag_matches(request.header_values("if-none-match"), &etag) {
+        let response =
+            Response::new(304, content_type(&path), Vec::new()).header("ETag", etag).header("Cache-Control", cache);
+        return if vary { response.header("Vary", "Accept-Encoding") } else { response };
     }
-    match tokio::fs::read(&path).await {
+    match tokio::fs::read(served_path).await {
         Ok(body) => {
             let mut response =
                 Response::new(200, content_type(&path), body).header("ETag", etag).header("Cache-Control", cache);
+            if vary {
+                response = response.header("Vary", "Accept-Encoding");
+            }
+            if gzip {
+                response = response.header("Content-Encoding", "gzip");
+            }
             if path.file_name().is_some_and(|n| n == "sw.js") {
                 response = response.header("Service-Worker-Allowed", "/");
             }
@@ -869,6 +989,42 @@ async fn static_file(root: &str, request: &Request) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn matches_listed_and_weak_entity_tags() {
+        let tag = "\"1a-2b\"";
+        assert!(etag_matches(["\"1a-2b\""].into_iter(), tag));
+        assert!(etag_matches(["W/\"1a-2b\""].into_iter(), tag));
+        assert!(etag_matches(["\"old\", \"1a-2b\""].into_iter(), tag));
+        assert!(etag_matches(["\"old\"", "\"1a-2b\""].into_iter(), tag));
+        assert!(etag_matches(["*"].into_iter(), tag));
+        assert!(etag_matches([r#""old,tag", W/"1a-2b""#].into_iter(), tag));
+        assert!(!etag_matches([r#""old,*,tag""#].into_iter(), tag));
+        assert!(!etag_matches([r#""old", *"#].into_iter(), tag));
+        assert!(!etag_matches(["\"old\"", "*"].into_iter(), tag));
+        assert!(!etag_matches(["W/W/\"1a-2b\""].into_iter(), tag));
+        assert!(!etag_matches(["\"1a-2b-gz\""].into_iter(), tag));
+        assert!(!etag_matches(std::iter::empty(), tag));
+    }
+
+    #[test]
+    fn parses_accept_encoding_for_gzip() {
+        let one = |value: &str| accepts_gzip([value].into_iter());
+        assert!(one("gzip"));
+        assert!(one("GZIP"));
+        assert!(one("br, gzip;q=0.5"));
+        assert!(!one("gzip;q=0"));
+        assert!(!one("gzip; q=0.0"));
+        assert!(one("*"));
+        assert!(!one("*;q=0"));
+        assert!(!one("gzip;q=0, *"));
+        assert!(one("identity;q=0, *;q=0.5"));
+        assert!(!one("br, *;q=0"));
+        assert!(!one("identity"));
+        assert!(!accepts_gzip(std::iter::empty()));
+        assert!(accepts_gzip(["br", "gzip"].into_iter()));
+        assert!(!accepts_gzip(["gzip;q=0", "*"].into_iter()));
+    }
 
     #[test]
     fn parses_request_heads() {

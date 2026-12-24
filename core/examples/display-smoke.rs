@@ -236,7 +236,7 @@ impl HostDelegate for Delegate {
             DisplayCommand::Stop { generation } => self.stop_feeder_for(session, generation),
             // Every fixture frame is an IDR, so periodic IDRs satisfy a key
             // frame request. Display settings and focus have no synthetic effect.
-            DisplayCommand::Configure { .. } | DisplayCommand::KeyFrame { .. } | DisplayCommand::Focus { .. } => {}
+            DisplayCommand::Configure { .. } | DisplayCommand::KeyFrame { .. } => {}
         }
     }
 }

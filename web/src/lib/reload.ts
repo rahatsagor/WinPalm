@@ -2,11 +2,13 @@
 // build's lazily loaded files, which the PC no longer serves. Reloading picks
 // up the new build; the guards keep a broken setup from reloading in a loop.
 
-import { defineAsyncComponent, type Component } from 'vue'
+import { defineAsyncComponent, defineComponent, h, onBeforeUnmount, onMounted, ref, watch, type Component } from 'vue'
+import { state } from './connection'
 
 const KEY = 'winpalm.reloadedAt'
 const VERSION_KEY = 'winpalm.reloadedFor'
 const MIN_GAP_MS = 10_000
+const PROBE_TIMEOUT_MS = 2_000
 
 export function reloadForUpdate(): boolean {
   try {
@@ -19,30 +21,118 @@ export function reloadForUpdate(): boolean {
   return true
 }
 
-/** Reload once per host version when the PC runs a different WinPalm than this page. */
-export function checkHostVersion(version: string) {
-  if (!version || version === __APP_VERSION__) return
+/** Reload once per PC version when the PC runs a different WinPalm than this page. */
+export function checkHostVersion(version: string): boolean {
+  if (!version || version === __APP_VERSION__) return false
   try {
-    if (sessionStorage.getItem(VERSION_KEY) === version) return
-    if (reloadForUpdate()) sessionStorage.setItem(VERSION_KEY, version)
+    if (sessionStorage.getItem(VERSION_KEY) === version) return false
+    if (reloadForUpdate()) {
+      sessionStorage.setItem(VERSION_KEY, version)
+      return true
+    }
   } catch {
     // No session storage: reloadForUpdate refuses too, so there is no loop.
   }
+  return false
 }
 
-/** A lazily loaded component that reloads the page if its file is gone. */
+/**
+ * Check whether a failed chunk import happened because the PC updated its build.
+ * Ordinary network drops (when the PC is asleep or Wi-Fi briefly disconnects)
+ * must NOT reload the page, or a reconnecting session loses its control shell.
+ */
+export async function reloadIfBuildChanged(): Promise<boolean> {
+  const abort = new AbortController()
+  const timer = setTimeout(() => abort.abort(), PROBE_TIMEOUT_MS)
+  try {
+    const response = await fetch('/api/info', { cache: 'no-store', signal: abort.signal })
+    if (!response.ok) return false
+    const info = (await response.json()) as { version?: unknown }
+    return typeof info.version === 'string' && checkHostVersion(info.version)
+  } catch {
+    return false
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** A lazily loaded component that retries on network blips, recovers on reconnect, and reloads if the PC updated. */
 export function lazy(loader: () => Promise<Component | { default: Component }>) {
-  return defineAsyncComponent({
-    loader,
-    onError(_error, _retry, fail) {
-      reloadForUpdate()
-      fail()
+  const attempt = ref(0)
+  let failed = false
+
+  const bump = () => {
+    failed = false
+    attempt.value++
+  }
+
+  const Fallback = defineComponent({
+    setup() {
+      return () =>
+        h('div', { class: 'flex h-full flex-col items-center justify-center gap-3 px-6 text-center text-muted' }, [
+          h('p', { class: 'text-[14px]' }, 'Couldn’t load this view while the PC was unreachable.'),
+          h(
+            'button',
+            {
+              type: 'button',
+              class: 'h-9 rounded-full bg-surface-3 px-4 text-[13px] font-medium text-text',
+              onClick: bump,
+            },
+            'Try again',
+          ),
+        ])
+    },
+  })
+
+  const makeInner = () =>
+    defineAsyncComponent({
+      loader: async () => {
+        const mod = await loader()
+        failed = false
+        return mod
+      },
+      errorComponent: Fallback,
+      onError(_error, retry, fail, attempts) {
+        void reloadIfBuildChanged().then((reloading) => {
+          if (reloading) {
+            fail()
+          } else if (attempts <= 2) {
+            setTimeout(retry, 800 * attempts)
+          } else {
+            failed = true
+            fail()
+          }
+        })
+      },
+    })
+
+  let inner = makeInner()
+  let currentAttempt = 0
+
+  return defineComponent({
+    inheritAttrs: false,
+    setup(_props, { attrs, slots }) {
+      // Settings can open and close many times during one connection.
+      // Only mounted views need to listen for their next retry.
+      const recover = () => { if (failed) bump() }
+      watch(() => state.status, status => { if (status === 'connected') recover() })
+      onMounted(() => { recover(); window.addEventListener('online', recover) })
+      onBeforeUnmount(() => window.removeEventListener('online', recover))
+      return () => {
+        if (attempt.value !== currentAttempt) {
+          currentAttempt = attempt.value
+          inner = makeInner()
+        }
+        return h(inner, { ...attrs, key: attempt.value }, slots)
+      }
     },
   })
 }
 
 export function installReloadOnStaleBuild() {
-  addEventListener('vite:preloadError', (event) => {
-    if (reloadForUpdate()) event.preventDefault()
+  addEventListener('vite:preloadError', () => {
+    // Do not call preventDefault(): Vite rethrows to `lazy()`'s `onError` so
+    // Vue retries on transient network drops instead of resolving `undefined`.
+    void reloadIfBuildChanged()
   })
 }

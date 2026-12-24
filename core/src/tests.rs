@@ -36,6 +36,10 @@ struct MockDelegate {
     slow_stale_apps: std::sync::atomic::AtomicBool,
     /// The clipboard takes a while to accept pasted text.
     slow_paste: std::sync::atomic::AtomicBool,
+    natives: Mutex<Vec<NativeCommand>>,
+    window_moves_enabled: std::sync::atomic::AtomicBool,
+    window_moves: Mutex<Vec<(String, String)>>,
+    move_error: Mutex<Option<String>>,
 }
 
 impl MockDelegate {
@@ -76,11 +80,31 @@ impl HostDelegate for MockDelegate {
         self.opened.lock().unwrap().push(id);
         !self.app_failure.swap(false, std::sync::atomic::Ordering::SeqCst)
     }
+    fn supports_window_moves(&self) -> bool {
+        self.window_moves_enabled.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    fn window_displays(&self, app_id: Option<String>) -> crate::api::WindowDisplayList {
+        crate::api::WindowDisplayList {
+            displays: vec![crate::protocol::DisplayInfo {
+                id: "monitor-2".into(),
+                name: "External".into(),
+                width: 1920,
+                height: 1080,
+                main: false,
+            }],
+            current_display_id: app_id.map(|_| "monitor-1".into()),
+        }
+    }
+    fn move_window(&self, _: u64, app_id: String, display_id: String) -> Option<String> {
+        self.window_moves.lock().unwrap().push((app_id, display_id));
+        self.move_error.lock().unwrap().take()
+    }
     fn open_url(&self, url: String) -> bool {
         self.call(format!("url {url}"));
         true
     }
-    fn native(&self, _command: NativeCommand) -> bool {
+    fn native(&self, command: NativeCommand) -> bool {
+        self.natives.lock().unwrap().push(command);
         true
     }
     fn automation_command(&self, _name: String) -> Option<String> {
@@ -2389,6 +2413,170 @@ fn repeated_display_list_requests_share_one_answer_instead_of_failing() {
 }
 
 #[test]
+fn input_event_marker_is_wplm() {
+    assert_eq!(crate::input_event_marker(), 0x5750_4c4d);
+}
+
+#[test]
+fn active_app_is_sent_only_to_devices_that_follow_it() {
+    let f = fixture();
+    f.host.set_pin_shown(true);
+    f.rt.block_on(async {
+        let mut follower = connect(f.port).await;
+        send(&mut follower, hello("follower", json!({"method":"pin","pin":f.host.pairing_info().pin}))).await;
+        let _ = recv_kind(&mut follower, "welcome").await;
+        let mut other = connect(f.port).await;
+        send(&mut other, hello("other", json!({"method":"pin","pin":f.host.pairing_info().pin}))).await;
+        let _ = recv_kind(&mut other, "welcome").await;
+
+        f.host.set_active_app(Some("builtin:notepad".into()));
+        send(&mut follower, json!({"t":"followActiveApp","enabled":true})).await;
+        let active = recv_kind(&mut follower, "activeApp").await;
+        assert_eq!(active["appId"], "builtin:notepad");
+
+        f.host.set_active_app(Some("builtin:explorer".into()));
+        let active = recv_kind(&mut follower, "activeApp").await;
+        assert_eq!(active["appId"], "builtin:explorer");
+
+        send(&mut other, json!({"t":"ping","id":7})).await;
+        let pong = recv(&mut other).await;
+        assert_eq!(pong["t"], "pong", "non-followers must not receive activeApp updates");
+    });
+}
+
+#[test]
+fn finding_the_pointer_needs_no_viewing_lease_and_never_posts_input() {
+    let f = fixture();
+    f.host.set_pin_shown(true);
+    f.rt.block_on(async {
+        let mut ws = connect(f.port).await;
+        send(&mut ws, hello("locator", json!({"method":"pin","pin":f.host.pairing_info().pin}))).await;
+        let welcome = recv_kind(&mut ws, "welcome").await;
+        assert_eq!(welcome["features"]["findPointer"], true);
+
+        send(&mut ws, json!({"t":"action","id":1,"action":{"kind":"system","name":"findPointer"}})).await;
+        let result = recv_kind(&mut ws, "actionResult").await;
+        assert_eq!(result["ok"], true);
+        assert_eq!(*f.delegate.natives.lock().unwrap(), [NativeCommand::FindPointer]);
+        assert!(f.delegate.posted.0.lock().unwrap().is_empty());
+    });
+}
+
+#[test]
+fn app_windows_can_move_without_screen_access_and_obey_pause() {
+    let f = fixture();
+    f.delegate.window_moves_enabled.store(true, std::sync::atomic::Ordering::SeqCst);
+    f.host.set_pin_shown(true);
+    f.rt.block_on(async {
+        let mut ws = connect(f.port).await;
+        send(&mut ws, hello("mover", json!({"method":"pin","pin":f.host.pairing_info().pin}))).await;
+        let welcome = recv_kind(&mut ws, "welcome").await;
+        assert_eq!(welcome["features"]["windowMoves"], true);
+        assert_eq!(welcome["features"]["display"], false);
+
+        send(&mut ws, json!({"t":"windowDisplays","id":10,"appId":"builtin:notepad"})).await;
+        let list = recv_kind(&mut ws, "windowDisplays").await;
+        assert_eq!(list["id"], 10);
+        assert_eq!(list["currentDisplayId"], "monitor-1");
+        assert_eq!(list["displays"][0]["id"], "monitor-2");
+
+        send(&mut ws, json!({"t":"moveWindow","id":11,"appId":"builtin:notepad","displayId":"monitor-2"})).await;
+        let moved = recv_kind(&mut ws, "actionResult").await;
+        assert_eq!(moved["ok"], true);
+        assert_eq!(*f.delegate.window_moves.lock().unwrap(), [("builtin:notepad".into(), "monitor-2".into())]);
+
+        f.host.set_paused(true);
+        send(&mut ws, json!({"t":"moveWindow","id":12,"appId":"builtin:notepad","displayId":"monitor-2"})).await;
+        let refused = recv_kind(&mut ws, "actionResult").await;
+        assert_eq!(refused["ok"], false);
+    });
+}
+
+#[test]
+fn names_new_home_screen_installations_after_the_current_pc() {
+    let f = fixture();
+    let manifest_path = std::path::Path::new(&f.config.web_root).join("manifest.webmanifest");
+    std::fs::write(&manifest_path, r#"{"name":"WinPalm","short_name":"WinPalm","id":"/","start_url":"/"}"#).unwrap();
+    f.host.set_pin_shown(true);
+    let port = f.port;
+    f.rt.block_on(async {
+        let get = |path: &'static str| async move {
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            let req = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+            stream.write_all(req.as_bytes()).await.unwrap();
+            let mut buf = String::new();
+            stream.read_to_string(&mut buf).await.unwrap();
+            buf
+        };
+
+        for (index, (name, label)) in [
+            ("Studio PC", "Studio PC"),
+            ("Rahat's Gaming Workstation", "Rah…kstation"),
+            ("Cafe\u{301} Editing Desktop", "Caf…Desktop"),
+            ("Ca\u{301}fe\u{301} Editing Desktop", "Ca\u{301}f…Desktop"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut config = f.config.clone();
+            config.computer_name = name.into();
+            f.host.update_config(config);
+
+            let response = get("/manifest.webmanifest").await;
+            let manifest: Value = serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert_eq!(manifest["name"], format!("{label} · WinPalm"));
+            assert_eq!(manifest["short_name"], label);
+
+            let info = get("/api/info").await;
+            let info: Value = serde_json::from_str(info.split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert_eq!(info["name"], name);
+            assert_eq!(info["homeScreenName"], label);
+
+            let mut ws = connect(port).await;
+            send(&mut ws, hello(&format!("pc-label-{index}"), json!({"method":"pin","pin":f.host.pairing_info().pin})))
+                .await;
+            let welcome = recv_kind(&mut ws, "welcome").await;
+            assert_eq!(welcome["host"]["name"], name);
+            assert_eq!(welcome["host"]["homeScreenName"], label);
+        }
+    });
+}
+
+#[test]
+fn serves_gzip_web_assets_only_when_accepted() {
+    let f = fixture();
+    let asset = std::path::Path::new(&f.config.web_root).join("app.js");
+    std::fs::write(&asset, b"console.log('winpalm');").unwrap();
+    std::fs::write(std::path::Path::new(&f.config.web_root).join("app.js.gz"), b"FAKEGZ").unwrap();
+    let port = f.port;
+    f.rt.block_on(async {
+        let request = |path: &'static str, accept: &'static str| async move {
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            let req = format!(
+                "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept-Encoding: {accept}\r\nConnection: close\r\n\r\n"
+            );
+            stream.write_all(req.as_bytes()).await.unwrap();
+            let mut buf = Vec::new();
+            stream.read_to_end(&mut buf).await.unwrap();
+            buf
+        };
+
+        let plain = String::from_utf8(request("/app.js", "identity").await).unwrap();
+        assert!(plain.contains("Vary: Accept-Encoding"));
+        assert!(!plain.contains("Content-Encoding: gzip"));
+        assert!(plain.ends_with("console.log('winpalm');"));
+
+        let gzipped = String::from_utf8(request("/app.js", "gzip").await).unwrap();
+        assert!(gzipped.contains("Content-Encoding: gzip"));
+        assert!(gzipped.contains("Vary: Accept-Encoding"));
+        assert!(gzipped.ends_with("FAKEGZ"));
+
+        let direct_gz = String::from_utf8(request("/app.js.gz", "gzip").await).unwrap();
+        assert!(direct_gz.starts_with("HTTP/1.1 404 "));
+    });
+}
+
+#[test]
 fn display_start_during_a_list_refresh_keeps_the_displays_already_offered() {
     let f = fixture();
     let mut config = f.config.clone();
@@ -2445,4 +2633,51 @@ fn display_start_during_a_list_refresh_keeps_the_displays_already_offered() {
             }
         }
     });
+}
+
+#[test]
+fn failed_removal_warns_until_the_change_is_saved() {
+    use crate::api::RemovalIssue;
+    let f = fixture();
+    let data = std::path::Path::new(&f.config.data_dir);
+    let path = data.join("devices.json");
+    let device = crate::protocol::DeviceInfo { id: "phone".into(), name: "Phone".into(), model: "test".into() };
+    f.shared.state().trust.issue(&device, "127.0.0.1".parse().unwrap());
+    f.shared.save_trust();
+    std::fs::rename(&path, data.join("backup")).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    f.host.forget_device("phone".into());
+    assert!(f.host.trusted_devices().is_empty());
+    assert_eq!(f.host.removal_issue(), Some(RemovalIssue::NotSaved));
+    assert!(f.host.has_device_data());
+    std::fs::remove_dir(&path).unwrap();
+    f.host.retry_unsaved();
+    assert_eq!(f.host.removal_issue(), None);
+    assert!(!f.host.has_device_data());
+    assert!(crate::auth::TrustStore::load(Some(path)).devices().is_empty());
+    assert!(
+        f.delegate.events.lock().unwrap().iter().any(|e| matches!(e, HostEvent::RemovalIssueChanged { issue: None }))
+    );
+}
+
+#[test]
+fn removing_a_device_retries_failed_settings_cleanup() {
+    let f = fixture();
+    let data = std::path::Path::new(&f.config.data_dir);
+    let device = crate::protocol::DeviceInfo { id: "phone".into(), name: "Phone".into(), model: "test".into() };
+    f.shared.state().trust.issue(&device, "127.0.0.1".parse().unwrap());
+    f.shared
+        .save_device_settings("phone", crate::prefs::SavedSettings { settings: json!({"theme":"dark"}), updated_at: 1 })
+        .unwrap();
+    let path = std::fs::read_dir(data.join("settings")).unwrap().next().unwrap().unwrap().path();
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    f.host.forget_all_devices();
+    assert_eq!(f.host.removal_issue(), Some(crate::api::RemovalIssue::FilesLeft));
+    assert!(f.shared.device_settings().get("phone").is_none());
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::write(&path, b"obsolete").unwrap();
+    f.host.retry_unsaved();
+    assert!(!path.exists());
+    assert_eq!(f.host.removal_issue(), None);
 }

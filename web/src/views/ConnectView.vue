@@ -2,7 +2,7 @@
 import { LaptopMinimal, LoaderCircle, ShieldCheck } from '@lucide/vue'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { connect, disconnect, state } from '@/lib/connection'
-import { deviceModel, token } from '@/lib/device'
+import { deviceModel, setHostTitle, token } from '@/lib/device'
 import { takePairingCode } from '@/lib/pairing'
 import { settings } from '@/lib/settings'
 import Toggle from '@/components/Toggle.vue'
@@ -19,8 +19,12 @@ onMounted(async () => {
     connect({ method: 'pair', code })
   }
   try {
-    const info = (await (await fetch('/api/info', { cache: 'no-store' })).json()) as { name?: string }
+    const info = (await (await fetch('/api/info', { cache: 'no-store' })).json()) as {
+      name?: string
+      homeScreenName?: string | null
+    }
     macName.value = info.name ?? ''
+    if (macName.value && state.status !== 'connected') setHostTitle(macName.value, info.homeScreenName)
   } catch {
     // Offline: the form still works once the PC is reachable.
   }
@@ -40,15 +44,15 @@ const error = computed(() => {
   if (state.status !== 'denied' || !state.denied) return ''
   switch (state.denied.reason) {
     case 'wrongPin':
-      return 'That PIN didn’t match. Check the PIN in the WinPalm menu on the PC.'
+      return 'That PIN didn’t match. Check the PIN in WinPalm on the PC.'
     case 'expiredCode':
       return 'That pairing code expired or was already used. Scan the new QR code, or enter the PIN.'
     case 'rejected':
       return mode.value === 'pin'
         ? 'PIN pairing is turned off on the PC.'
-        : 'The PC didn’t allow this device. Approval may be turned off in WinPalm’s Phone Setup settings.'
+        : 'The PC didn’t allow this device. Approval may be turned off in WinPalm’s Phone setup settings.'
     case 'pinClosed':
-      return 'Open the WinPalm menu on the PC to show the PIN, then try again.'
+      return 'Open WinPalm on the PC to show the PIN, then try again.'
     case 'blocked':
       return `Too many attempts. Try again in ${state.denied.retryAfter ?? 30} seconds.`
     case 'busy':
@@ -101,7 +105,7 @@ watch(
         <img src="/icon.svg" alt="" class="mb-5 size-16 rounded-[22%] shadow-lg" />
         <h1 class="text-[26px] font-semibold tracking-tight">Connect to {{ mac }}</h1>
         <p class="mt-2 text-[15px] leading-relaxed text-muted">
-          Open the WinPalm menu on the PC and scan the QR code, or enter the PIN shown there.
+          Open WinPalm on the PC and scan the QR code, or enter the PIN shown there.
         </p>
       </div>
 

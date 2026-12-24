@@ -14,12 +14,12 @@ pub mod windows;
 pub mod windows_keys;
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use crate::keycodes::KeyCode;
-use crate::protocol::{MediaKey, MouseButton, PressOp};
+use crate::protocol::{DisplayOp, MediaKey, MouseButton, PressOp};
 
 pub use engine::{InputEngine, Notice};
 
@@ -70,6 +70,45 @@ impl GestureKind {
     }
 }
 
+/// A point on the current capture, independent of stream quality and DPI scale.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DisplayPoint {
+    pub display_id: u64,
+    pub x: f64,
+    pub y: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum DisplayAction {
+    Focus,
+    Click(MouseButton, i64),
+    Down,
+    Drag,
+    Up,
+    /// Deltas are fractions of the display size, anchored at the first touch.
+    Scroll {
+        dx: f64,
+        dy: f64,
+        phase: u8,
+    },
+    Gesture {
+        kind: GestureKind,
+        phase: u8,
+        value: f64,
+    },
+}
+
+/// Maps normalized display coordinates in `[0, 1]` to a pixel inside
+/// `[left, right - 1] × [top, bottom - 1]`.
+#[cfg(any(windows, test))]
+pub(crate) fn display_pixel(left: i32, top: i32, right: i32, bottom: i32, x: f64, y: f64) -> (i32, i32) {
+    let width = (right - left).max(1);
+    let height = (bottom - top).max(1);
+    let px = left + (x.clamp(0.0, 1.0) * f64::from(width - 1)).round() as i32;
+    let py = top + (y.clamp(0.0, 1.0) * f64::from(height - 1)).round() as i32;
+    (px, py)
+}
+
 /// A platform-neutral synthetic event. `flags` never includes Caps Lock or
 /// the non-coalesced bit; the sink adds those from live system state.
 #[derive(Debug, Clone, PartialEq)]
@@ -102,6 +141,11 @@ pub enum Synth {
         button: MouseButton,
         down: bool,
         clicks: i64,
+        flags: u64,
+    },
+    Display {
+        point: DisplayPoint,
+        action: DisplayAction,
         flags: u64,
     },
     Scroll {
@@ -379,6 +423,14 @@ pub enum Command {
         session: SessionId,
         input: Input,
     },
+    Display {
+        session: SessionId,
+        point: DisplayPoint,
+        op: DisplayOp,
+        retired: Arc<AtomicBool>,
+        deadline: Instant,
+    },
+    EndDisplay(SessionId),
     Alive(SessionId),
     EndSession(SessionId),
     SetPaused(bool),

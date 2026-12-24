@@ -69,11 +69,13 @@ Setup adds a Start menu shortcut. Desktop and sign-in shortcuts are optional. Cl
 
 Away from home? Use [Tailscale or a private VPN](#away-from-home-with-tailscale) and the PC’s VPN address.
 
-### New in 1.0.0
+New Home Screen shortcuts use a short version of the PC's name so you can tell your PCs apart. By default, enabling PIN pairing, pairing requests, local proxy access, screen mirroring or PowerShell commands requires the PC's own mouse or keyboard. **Settings → Devices → Let paired devices approve requests** lets paired devices approve those changes when every paired device is yours.
 
-**Screen mirroring** brings a selected Windows monitor right to your phone alongside the trackpad or keyboard, or fullscreen. Choose adaptive H.264 video (with idle text refinement and lower browser playback delay) or **HD text · lossless** for up to 4K detail with dirty-rect updates up to four times per second.
+### New in 1.2.0
 
-**Phone Settings** are reorganized into **Trackpad**, **Gestures**, **Keyboard**, **Display** and **Deck** tabs, with an **Encrypted** / **Not encrypted** connection badge, adaptive dictation help, separate three- and four-finger gestures, and improved touch and keyboard navigation. WinPalm 1.0.0 also reduces idle background CPU wakeups, hardens HTTPS recovery and device-list preservation, and retains your existing pairings, settings, custom keyboards and Deck pages. See the [changelog](CHANGELOG.md) for full release details.
+Tap, scroll, drag and pinch directly on the mirrored display. Rotate the picture on your phone, switch to **View only**, or pin a live preview while using another tab. Closing the pinned preview stops sharing.
+
+Use **Find My Pointer**, dictate from Trackpad, customize Quick Actions and let Deck follow the active app. From Apps, move a window to another monitor without starting screen mirroring. See the [changelog](CHANGELOG.md) for the full release notes.
 
 ### Windows download and installation warnings
 
@@ -139,19 +141,32 @@ If you used a private development preview, quit it and install the latest public
 
 Use your phone as both a controller and a window into your PC. **Screen mirroring** in the **Display**
 tab brings a selected Windows monitor to your phone, on its own, above the
-trackpad or keyboard, or beside controls on a wide screen. Zoom and pan around
-the preview without moving the PC pointer, move the pointer to the selected
-monitor when you want, or enter fullscreen to focus on the screen. Choose
-between smooth motion, lower bandwidth, sharper text, or lossless HD text.
+trackpad or keyboard, or beside controls on a wide screen. In fullscreen,
+**Touch on** lets you control the PC directly by default: tap to click,
+double-tap to open, swipe to scroll, hold and lift to right-click, hold and
+move to drag, or pinch with two fingers to zoom in supported PC apps. Switch to
+**View only** to zoom and pan just the picture and keep hardware keyboard input
+local; WinPalm remembers that choice separately from **Tap display to click**
+for the smaller Display preview. Use the fullscreen rotation buttons to turn a
+wide monitor to fit an upright phone (tap the angle to return upright; **Fit**
+keeps the turn). Choose between smooth motion, lower bandwidth, sharper text, or
+lossless HD text.
+
+**Pin a live preview** to keep watching while using other WinPalm tabs. Drag
+the picture or tap its grip to switch corners, tap the picture to return to
+Display, go fullscreen and **Exit** back to the same tab, or stop viewing from
+the card.
 
 Screen mirroring is optional and separately permissioned. Enable **Allow screen
 mirroring** in WinPalm's **Settings → General**, then grant access to your phone
-in **Settings → Devices**. A phone can ask, but you approve on the PC with its
-own mouse, touchpad or keyboard, unless you let paired devices approve requests
-under **Devices**. Video travels directly between the PC and phone over encrypted WebRTC,
-with no cloud relay. WinPalm captures no desktop audio and saves no screen
-recordings. Viewing stops when you leave the Display tab, pause control, or
-the PC locks, sleeps, or turns off its displays. Read the [screen mirroring
+in **Settings → Devices**. You can also ask for approval on the PC from the
+phone; approval uses the PC's own input unless **Let paired devices approve
+requests** is enabled. Video travels directly between the PC and phone over
+encrypted WebRTC, with no cloud relay. WinPalm captures no desktop audio and
+saves no screen recordings. Viewing stops when you leave Display without
+pinning the preview, close the card, background the phone app, pause control,
+or the PC locks, sleeps, or turns off its displays. Going fullscreen cancels
+dictation, so tap Stop first to keep final words. Read the [screen mirroring
 guide](https://winpalm.rsapplication.com/docs/screen-mirroring/)
 for setup and privacy details.
 
@@ -177,7 +192,7 @@ monitor or an extended desktop.
 <img src="docs/media/trackpad.webp" width="100%" alt="WinPalm phone trackpad with an illustrated Windows scrolling response" />
 
 #### Trackpad
-Tap to click, right-click, drag, drag lock and three-finger drag. Scroll with two fingers, momentum or a one-thumb strip. Pinch to zoom and assign your own finger gestures.
+Tap to click, right-click, drag, drag lock and three-finger drag. Scroll with two fingers, momentum or a one-thumb strip. Pinch to zoom and assign your own finger gestures. Tap the **Find My Pointer** crosshair to highlight the Windows cursor without moving it, or enable **Quick Actions** in **Settings → Trackpad** for up to five per-device shortcuts above the pad.
 
 </td>
 <td width="50%" valign="top">
@@ -185,7 +200,7 @@ Tap to click, right-click, drag, drag lock and three-finger drag. Scroll with tw
 <img src="docs/media/keyboard.webp" width="100%" alt="WinPalm Windows keyboard and illustrated PC typing" />
 
 #### Keyboard
-Your PC's active layout, left and right modifiers, function and media keys, Unicode typing and clipboard paste with restoration. A sideways keyboard fills an upright phone. Tap Win to open Start, or hold Ctrl while another finger presses a letter.
+Your PC's active layout, left and right modifiers, function and media keys, Unicode typing and clipboard paste with restoration. A sideways keyboard fills an upright phone. Tap Win to open Start, or hold Ctrl while another finger presses a letter. Enable **Simple typing layout** for extra trackpad space; Live typing resets after tab switches, clicks or display taps, and Display keeps unsent drafts across tabs (including pinned previews) and reconnects.
 
 </td>
 </tr>
@@ -203,7 +218,7 @@ Build the controls you need for games, presentations and editing. Hold several k
 <img src="docs/media/deck.webp" width="100%" alt="WinPalm shortcut Deck with illustrated Windows actions" />
 
 #### Shortcut Deck
-A button grid for shortcuts, snippets, apps, websites, clicks and multi-step actions. Resize buttons, reorder pages, undo or redo confirmed edits, and import or export from the PC. Failed saves keep your draft, and conflicting saves ask you to review newer changes. Sequences wait for opened apps to become active. PowerShell actions are available when you enable them.
+A button grid for shortcuts, snippets, apps, websites, clicks and multi-step actions. Resize buttons, reorder pages, undo or redo confirmed edits, and import or export from the PC. Link pages to Windows apps with **Follow active app**, pin a page to hold it in view, or add starter pages for PowerPoint and VS Code. Failed saves keep your draft, and conflicting saves ask you to review newer changes. Sequences wait for opened apps to become active. PowerShell actions are available when you enable them.
 
 </td>
 </tr>
@@ -213,7 +228,7 @@ A button grid for shortcuts, snippets, apps, websites, clicks and multi-step act
 <img src="docs/media/apps-media.webp" width="100%" alt="WinPalm apps and media controls with illustrated PC responses" />
 
 #### Apps and media
-Find Start Menu, Store and portable apps. Launch, switch, minimize and request a graceful close. Control playback, volume, mute and supported display brightness.
+Find Start Menu, Store and portable apps. Launch, switch, minimize and request a graceful close, or hold an open app to **Move window to display** across extended monitors (works without screen mirroring). Control playback, volume (with percentage display and mute cancellation), mute and supported display brightness.
 
 </td>
 <td valign="top">
@@ -221,7 +236,7 @@ Find Start Menu, Store and portable apps. Launch, switch, minimize and request a
 <img src="docs/media/voice.webp" width="100%" alt="WinPalm voice typing with an illustrated Windows transcription" />
 
 #### Local voice typing
-Speak into your phone and let a compatible installed Windows recognizer type on the PC. Audio stays on your network. Requires trusted HTTPS and an installed offline speech language for your phone's language; check setup in General. If this PC has no recognizer for that language, WinPalm says so instead of typing text recognized in another language, and you can use the microphone on your phone's keyboard instead.
+On trusted HTTPS, tap the **Trackpad** microphone to dictate directly into the active Windows app, or use the typing panel with **Live** off to review first. You can stop even while the microphone is opening; audio stays on your network and uses a compatible installed offline Windows speech recognizer.
 
 </td>
 </tr>
@@ -233,18 +248,20 @@ Speak into your phone and let a compatible installed Windows recognizer type on 
 
 #### Live screen mirroring
 See a selected Windows monitor right on your phone. Pick the display, choose
-how it fits beside your controls, zoom into details, or go fullscreen. HD text
-mode sends lossless pictures up to a 3840 × 2160 pixel budget and updates
-changed regions up to four times per second.
+how it fits beside your controls, pin the live preview across tabs, rotate it
+in fullscreen, or control the PC directly with **Touch on**. HD text mode sends
+lossless pictures up to a 3840 × 2160 pixel budget and updates changed regions
+up to four times per second.
 
 </td>
 <td width="50%" valign="top">
 
 #### Permission stays with you
 Screen mirroring starts off disabled. Turn it on in General, grant it per device,
-or approve a one-time request from someone at the PC. The PC stops capturing
-when viewing ends, access is revoked, control is paused, or Windows locks or
-sleeps. No desktop audio or screen recording.
+or approve a one-time request using the PC's own input (unless **Let paired
+devices approve requests** is enabled). The PC stops capturing when viewing ends,
+access is revoked, control is paused, or Windows locks or sleeps. No desktop
+audio or screen recording.
 
 </td>
 </tr>
@@ -300,7 +317,7 @@ port forwarding is needed.
 ## Private by design
 
 - **No accounts or analytics.** Phone controls connect to your PC over your own LAN or private VPN.
-- **Pair devices you trust.** Use QR, PIN or explicit PC approval; revoke a device from Windows at any time.
+- **Pair devices you trust.** Use QR, PIN or explicit PC approval; revoke a device from Windows at any time. By default, enabling access settings or approving prompts requires the PC's own mouse or keyboard unless **Let paired devices approve requests** is enabled in **Devices**.
 - **You stay in control.** Pause releases held input and stops screen mirroring, running commands and dictation. PowerShell is off by default and uses your normal user permissions when enabled.
 - **Your setup stays on your PC.** Pairings, settings, Deck pages, custom keyboards and certificates live under `%LOCALAPPDATA%\RS Application\WinPalm`.
 
@@ -346,7 +363,7 @@ Install Git, **Bun**, stable Rust with the MSVC toolchain, the .NET SDK selected
 ./scripts/build.ps1 -Architecture x64 -Package
 ./scripts/build.ps1 -Architecture arm64 -Package
 # With NSIS 3.10+ installed, combine both native payloads into one setup:
-bun scripts/build-installer.ts --payloads ../winpalm-dev/artifacts/builds --output ../winpalm-dev/artifacts/WinPalm-1.0.0-Setup.exe
+bun scripts/build-installer.ts --payloads ../winpalm-dev/artifacts/builds --output ../winpalm-dev/artifacts/WinPalm-1.2.0-Setup.exe
 ```
 
 Builds, dependencies, caches and local reports go to `../winpalm-dev/`. The source repository contains the app, tests, packaging and public project documentation. Release assets are distributed through GitHub Releases. Each app package includes its corresponding source and licenses.

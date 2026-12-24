@@ -35,6 +35,112 @@ const readerClick = (el: Element) => el.dispatchEvent(new MouseEvent('click', { 
 const enter = (el: Element) => el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }))
 
 describe('controls used without touch', () => {
+  it('confirms Release all without putting a tappable banner over the next control', async () => {
+    const socket = connect()
+    const { default: SideRail } = await import('../src/components/SideRail.vue')
+    const { default: Toasts } = await import('../src/components/Toasts.vue')
+    const rail = mount(SideRail)
+    const notices = mount(Toasts)
+    await rail.get('[aria-label="Release all keys and buttons"]').trigger('click')
+    expect(socket.sent.at(-1)).toEqual({ t: 'release' })
+    expect(notices.get('[role="status"]').text()).toContain('Released all keys and buttons')
+    expect(notices.find('button').exists()).toBe(false)
+    await rail.get('[aria-label="Settings"]').trigger('click')
+    expect(rail.emitted('settings')).toHaveLength(1)
+  })
+
+  it('runs a Quick Action once without a tab switch, and prevents input behind the viewer or during a pause or reconnect', async () => {
+    const socket = connect()
+    const { default: TrackpadView } = await import('../src/views/TrackpadView.vue')
+    const { settings } = await import('../src/lib/settings')
+    const { viewerFullscreen } = await import('../src/lib/display')
+    const action = { kind: 'keys' as const, code: 0x11, mods: 1, char: 't' }
+    settings.quickActions = [{ label: 'New tab', action }, { label: '', action: { kind: 'system', name: 'copy' } }]
+    const view = mount(TrackpadView, { attachTo: document.body })
+    const row = '[aria-label="Quick Actions"]'
+    const pad = view.get('.trackpad').element
+    expect(view.find(row).exists()).toBe(false)
+    settings.showQuickActions = true
+    await view.vm.$nextTick()
+    expect(view.get(row).findAll('button').map(b => b.text())).toEqual(['New tab', 'Copy'])
+    readerClick(view.get(`${row} button`).element)
+    expect(settings.tab).toBe('trackpad')
+    expect(view.get('.trackpad').element).toBe(pad)
+    await view.get('[aria-label="Type on the PC"]').trigger('click')
+    expect(view.find(row).exists()).toBe(false)
+    await view.findAll('button').find(b => b.text() === 'Hide typing')!.trigger('click')
+    const button = view.get(`${row} button`)
+    viewerFullscreen.value = true
+    readerClick(button.element)
+    viewerFullscreen.value = false
+    socket.receive({ t: 'features', features: { ...welcome.features, permission: false } })
+    readerClick(button.element)
+    socket.receive({ t: 'features', features: welcome.features })
+    socket.receive({ t: 'paused', paused: true })
+    readerClick(button.element)
+    socket.receive({ t: 'paused', paused: false })
+    socket.drop()
+    await view.vm.$nextTick()
+    expect(button.attributes('disabled')).toBeDefined()
+    readerClick(button.element)
+    expect(socket.sent.filter(m => m.t === 'action')).toEqual([{ t: 'action', action, id: expect.any(Number) }])
+  })
+
+  it('keeps repeatable controls responsive while a PC automation is pending and allows retry after failure', async () => {
+    const socket = connect()
+    const { default: QuickActions } = await import('../src/components/QuickActions.vue')
+    const { settings } = await import('../src/lib/settings')
+    settings.showQuickActions = true
+    settings.quickActions = [
+      { label: '', action: { kind: 'shortcut', name: 'Focus' } },
+      { label: '', action: { kind: 'media', key: 'volumeDown' } },
+    ]
+    const view = mount(QuickActions, { attachTo: document.body })
+    const shortcut = view.get('button:first-child')
+    const volume = view.get('button:last-child')
+    expect(shortcut.text()).toBe('Focus')
+    readerClick(shortcut.element)
+    readerClick(shortcut.element)
+    readerClick(volume.element)
+    readerClick(volume.element)
+    await view.vm.$nextTick()
+    const sent = socket.sent.filter(m => m.t === 'action')
+    expect(sent.map(m => m.action)).toEqual([
+      { kind: 'shortcut', name: 'Focus' }, { kind: 'media', key: 'volumeDown' }, { kind: 'media', key: 'volumeDown' },
+    ])
+    expect(shortcut.attributes('aria-busy')).toBe('true')
+    expect(shortcut.attributes('disabled')).toBeDefined()
+    socket.receive({ t: 'actionResult', id: sent[0]!.id, ok: false, message: 'Automation not found.' })
+    await Promise.resolve()
+    await view.vm.$nextTick()
+    expect(conn.state.notices).toMatchObject([{ message: 'Automation not found.', level: 'error' }])
+    expect(shortcut.attributes('disabled')).toBeUndefined()
+    readerClick(shortcut.element)
+    expect(socket.sent.at(-1)).toMatchObject({ t: 'action', action: { kind: 'shortcut', name: 'Focus' } })
+  })
+
+  it('finds the pointer without a display stream or click buttons, only on a connected, unpaused PC that supports it', async () => {
+    const socket = connect()
+    const { default: TrackpadView } = await import('../src/views/TrackpadView.vue')
+    const { settings } = await import('../src/lib/settings')
+    settings.clickButtons = false
+    const view = mount(TrackpadView)
+    const locator = '[aria-label="Find My Pointer"]'
+    expect(view.find(locator).exists()).toBe(false)
+    socket.receive({ t: 'features', features: { ...welcome.features, findPointer: true } })
+    await view.vm.$nextTick()
+    const button = view.get(locator)
+    readerClick(button.element)
+    socket.receive({ t: 'paused', paused: true })
+    await view.vm.$nextTick()
+    expect(button.attributes('disabled')).toBeDefined()
+    readerClick(button.element)
+    socket.drop()
+    await view.vm.$nextTick()
+    expect(button.attributes('disabled')).toBeDefined()
+    expect(socket.sent.filter(m => m.t !== 'hello')).toEqual([{ t: 'action', action: { kind: 'system', name: 'findPointer' } }])
+  })
+
   it('releases only the click bar owner when pointer capture is lost', async () => {
     const socket = connect()
     const input = await import('../src/lib/input')
@@ -133,6 +239,51 @@ describe('controls used without touch', () => {
     ])
   })
 
+  it('releases only the interrupted mouse button and ignores a late lift after reconnect', async () => {
+    const socket = connect()
+    const { default: ClickBar } = await import('../src/components/ClickBar.vue')
+    const view = mount(ClickBar, { attachTo: document.body })
+    const left = view.get('[aria-label="left mouse button"]')
+    const right = view.get('[aria-label="right mouse button"]')
+    await left.trigger('pointerdown', { pointerId: 1 })
+    await right.trigger('pointerdown', { pointerId: 2 })
+    await left.trigger('lostpointercapture', { pointerId: 1 })
+    await left.trigger('pointerup', { pointerId: 1 })
+    expect(socket.sent.filter(m => m.t === 'button')).toEqual([
+      { t: 'button', button: 'left', op: 'down', mods: 0 },
+      { t: 'button', button: 'right', op: 'down', mods: 0 },
+      { t: 'button', button: 'left', op: 'up' },
+    ])
+    socket.drop()
+    await Promise.resolve()
+    const next = connect()
+    await right.trigger('pointerdown', { pointerId: 3 })
+    await right.trigger('lostpointercapture', { pointerId: 2 })
+    expect(next.sent.filter(m => m.t === 'button')).toMatchObject([{ button: 'right', op: 'down' }])
+    await right.trigger('lostpointercapture', { pointerId: 3 })
+    expect(next.sent.filter(m => m.t === 'button')).toMatchObject([{ op: 'down' }, { op: 'up' }])
+  })
+
+  it('does not latch an interrupted modifier or leave a toolbar key held', async () => {
+    const socket = connect()
+    const { default: Composer } = await import('../src/components/Composer.vue')
+    const { modifiers } = await import('../src/lib/input')
+    const { settings } = await import('../src/lib/settings')
+    const { Key } = await import('../src/lib/keys')
+    settings.stickyModifiers = true
+    const view = mount(Composer, { attachTo: document.body })
+    const ctrl = view.get('[aria-label="Ctrl"]')
+    await ctrl.trigger('pointerdown', { pointerId: 1 })
+    await ctrl.trigger('lostpointercapture', { pointerId: 1 })
+    expect(modifiers.active).toBe(0)
+    const arrow = view.get('[aria-label="Right"]')
+    await arrow.trigger('pointerdown', { pointerId: 2 })
+    await arrow.trigger('lostpointercapture', { pointerId: 2 })
+    expect(socket.sent.filter(m => m.t === 'key')).toMatchObject([
+      { code: Key.Right, down: true, mods: 0 }, { code: Key.Right, down: false },
+    ])
+  })
+
   it('latch a modifier key like a tap', async () => {
     connect()
     const { default: ModKey } = await import('../src/components/ModKey.vue')
@@ -163,9 +314,29 @@ describe('controls used without touch', () => {
     tabKey.focus()
     enter(tabKey)
     enter(view.find('[aria-label="Left"]').element)
-    readerClick(view.find('[aria-label="Return"]').element)
+    readerClick(view.find('[aria-label="Enter"]').element)
     expect(socket.sent.filter((m) => m.t === 'tap')).toMatchObject([{ code: Key.Tab }, { code: Key.Left }, { code: Key.Return }])
     expect(socket.sent.filter((m) => m.t === 'key')).toEqual([])
+  })
+
+  it.each(['leave', 'pause', 'disconnect', 'click'])('drops a pending clipboard read after %s', async (reason) => {
+    const socket = connect()
+    let finish!: (text: string) => void
+    const readText = () => new Promise<string>(resolve => { finish = resolve })
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { readText } })
+    const { default: Composer } = await import('../src/components/Composer.vue')
+    const view = mount(Composer)
+    await view.get('[aria-label="Paste the phone clipboard on the PC"]').trigger('click')
+    if (reason === 'leave') view.unmount()
+    else if (reason === 'pause') socket.receive({ t: 'paused', paused: true })
+    else if (reason === 'click') conn.send({ t: 'button', op: 'click', button: 'left' })
+    else socket.drop()
+    await Promise.resolve()
+    if (reason === 'pause') socket.receive({ t: 'paused', paused: false })
+    if (reason === 'disconnect') connect()
+    finish('late paste')
+    await Promise.resolve()
+    expect(FakeSocket.all.flatMap(s => s.sent).filter(m => m.t === 'text')).toEqual([])
   })
 })
 
@@ -190,4 +361,40 @@ describe('forgetting a PC', () => {
     expect(conn.state.apps).toEqual([])
     expect(conn.state.appsLoaded).toBe(false)
   })
+})
+
+it('starts a fresh live edit after clicking the trackpad in the typing panel', async () => {
+  const socket = connect()
+  const { default: TrackpadView } = await import('../src/views/TrackpadView.vue')
+  const { settings } = await import('../src/lib/settings')
+  settings.tapAndDrag = false
+  settings.liveTyping = true
+  const view = mount(TrackpadView, { attachTo: document.body })
+  await view.get('[aria-label="Type on the PC"]').trigger('click')
+  const field = view.get('textarea')
+  await field.setValue('hello')
+  const pad = view.get('.trackpad')
+  pad.element.setPointerCapture = () => {}
+  for (const event of ['pointerdown', 'pointerup']) {
+    await pad.trigger(event, { pointerId: 1, pointerType: 'touch', clientX: 50, clientY: 50 })
+  }
+  expect(socket.sent.at(-1)).toMatchObject({ t: 'button', op: 'click' })
+  expect(field.element.value).toBe('')
+  await field.setValue('next')
+  expect(socket.sent.at(-1)).toMatchObject({ t: 'edit', delete: 0, insert: 'next' })
+})
+
+it('keeps live history while scrolling and resets it when a drag starts', async () => {
+  connect()
+  const { default: Composer } = await import('../src/components/Composer.vue')
+  const view = mount(Composer)
+  const field = view.get('textarea')
+  await field.setValue('hello')
+  conn.send({ t: 'displayTouch', id: 1, op: 'scrollStart', x: 0.5, y: 0.5 })
+  conn.send({ t: 'displayTouch', id: 1, op: 'end', x: 0.5, y: 0.6 })
+  await view.vm.$nextTick()
+  expect(field.element.value).toBe('hello')
+  conn.send({ t: 'button', op: 'down', button: 'left' })
+  await view.vm.$nextTick()
+  expect(field.element.value).toBe('')
 })

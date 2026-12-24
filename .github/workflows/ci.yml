@@ -3,7 +3,17 @@ name: CI
 on:
   push:
     branches: [main]
+    # Keep packaged Markdown (THIRD_PARTY_NOTICES.md, CHANGELOG.md) and build inputs covered.
+    paths-ignore: &docs
+      - 'README.md'
+      - 'CONTRIBUTING.md'
+      - 'SECURITY.md'
+      - 'docs/**'
+      - '.github/ISSUE_TEMPLATE/**'
+      - '.github/PULL_REQUEST_TEMPLATE.md'
+      - '.github/PULL_REQUEST_TEMPLATE/**'
   pull_request:
+    paths-ignore: *docs
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -16,11 +26,47 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ inputs.ref || github.ref }}
-  cancel-in-progress: true
+  # Pull requests use a cumulative diff. Consecutive main pushes can cover
+  # different components, so one must not cancel the other's checks.
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || inputs.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  plan:
+    name: Select checks
+    runs-on: ubuntu-latest
+    outputs:
+      scope: ${{ steps.select.outputs.scope }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+      - id: select
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          RELEASE_REF: ${{ inputs.ref }}
+        run: bash scripts/ci-plan.sh >> "$GITHUB_OUTPUT"
+
+  phone:
+    needs: plan
+    if: needs.plan.outputs.scope == 'web'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: '1.4.4'
+      - working-directory: web
+        run: bun install --frozen-lockfile && bun run lint && bun run test && bun run build
+
   windows:
+    needs: plan
+    if: needs.plan.outputs.scope != 'web'
     name: Windows ${{ matrix.architecture }}
     strategy:
       fail-fast: false
@@ -39,21 +85,42 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.ref }}
           persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - if: needs.plan.outputs.scope == 'full'
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: '1.4.4'
-      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+      - if: needs.plan.outputs.scope != 'core'
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
           global-json-file: global.json
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - if: needs.plan.outputs.scope != 'host'
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           toolchain: stable
           targets: ${{ matrix.target }}
           components: rustfmt, clippy
+      - name: Check Windows host
+        if: needs.plan.outputs.scope == 'host'
+        shell: pwsh
+        run: |
+          dotnet publish windows/WinPalm/WinPalm.csproj -c Release -r win-${{ matrix.architecture }} --self-contained true -p:RestoreLockedMode=true -p:PublishSingleFile=true
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet run --project windows/WinPalm.UpdateTests -c Release
+      - name: Check native core
+        if: needs.plan.outputs.scope == 'core'
+        shell: pwsh
+        run: |
+          cargo fmt --all --check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo clippy --locked --all-targets -- -D warnings
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --locked --all-targets
       - name: Build, test and verify native package
+        if: needs.plan.outputs.scope == 'full'
         shell: pwsh
         run: ./scripts/build.ps1 -Architecture '${{ matrix.architecture }}' -DevelopmentDirectory "$env:RUNNER_TEMP/winpalm-dev" -Package
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: needs.plan.outputs.scope == 'full'
         with:
           name: winpalm-package-${{ matrix.architecture }}
           path: |
@@ -62,14 +129,14 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: matrix.architecture == 'x64'
+        if: needs.plan.outputs.scope == 'full' && matrix.architecture == 'x64'
         with:
           name: winpalm-source
           path: ${{ runner.temp }}/winpalm-dev/artifacts/WinPalm-*-source.zip
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always()
+        if: always() && needs.plan.outputs.scope == 'full'
         with:
           name: winpalm-diagnostics-${{ matrix.architecture }}
           path: ${{ runner.temp }}/winpalm-dev/artifacts/self-test-*.json

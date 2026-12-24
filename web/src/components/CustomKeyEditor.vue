@@ -39,7 +39,7 @@ const shortcut = computed({
   },
 })
 
-const mediaKeys = Object.keys(MEDIA) as MediaKey[]
+const mediaKeys = (Object.keys(MEDIA) as MediaKey[]).filter((key) => !key.startsWith('illumination'))
 const mouseButtons: { value: MouseButton; label: string }[] = [
   { value: 'left', label: 'Left' },
   { value: 'right', label: 'Right' },

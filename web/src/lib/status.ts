@@ -25,7 +25,6 @@ export function explainPermission() {
 export function panic() {
   releaseHardwareKeys()
   releaseAll()
-  notify('Released all keys and buttons on the PC.', 'info', 'release')
   released.value = true
   clearTimeout(releasedTimer)
   releasedTimer = setTimeout(() => (released.value = false), 1200)

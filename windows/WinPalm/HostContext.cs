@@ -15,6 +15,8 @@ internal sealed class HostContext : ApplicationContext
   private MainWindow? window;
   private NotifyIcon? tray;
   private System.Windows.Forms.Timer? timer;
+  private readonly OriginFilter inputOrigin = new();
+  private readonly PointerLocator pointerLocator = new();
   private readonly Dictionary<ulong, ApprovalWindow> approvals = [];
   private readonly Dictionary<ulong, ApprovalWindow> displayApprovals = [];
   /// Lock and sleep arrive on the SystemEvents thread, unlock on the UI thread.
@@ -34,6 +36,8 @@ internal sealed class HostContext : ApplicationContext
     Preferences = preferences; Updates = new(preferences); Services = new(preferences);
     try
     {
+      Application.AddMessageFilter(inputOrigin);
+      Services.FindPointer = () => OnWindowThread(pointerLocator.Pulse);
       CoreBridge.Desktop = Services;
       CoreBridge.Call(new { op = "create", config = Services.Config() });
       var liveWindow = new MainWindow(this);
@@ -142,12 +146,15 @@ internal sealed class HostContext : ApplicationContext
   internal void Restart() { Stop(); Start(); }
   internal void TogglePause()
   {
+    var pausing = false;
     lock (lockGate)
     {
       if (quitting || automaticPause.Active) return;
       var state = CoreBridge.Call(new { op = "status" });
-      CoreBridge.TryCall(new { op = "pause", paused = !state.GetProperty("paused").GetBoolean() });
+      pausing = !state.GetProperty("paused").GetBoolean();
+      CoreBridge.TryCall(new { op = "pause", paused = pausing });
     }
+    if (pausing) OnWindowThread(pointerLocator.Stop);
     RefreshSoon();
   }
   internal void RefreshSoon()
@@ -184,14 +191,21 @@ internal sealed class HostContext : ApplicationContext
         var hasConnected = current.GetProperty("connected").GetArrayLength() > 0;
         if (hasConnected)
         {
-          if (Interlocked.Exchange(ref resyncNeeded, 0) == 1)
+          var resync = Interlocked.Exchange(ref resyncNeeded, 0) == 1;
+          if (resync)
           {
             lastLayout = 0; lastForeground = 0; nextTimingSync = DateTime.MinValue;
           }
           var layout = KeyboardLayouts.Current; var foreground = Win32.GetForegroundWindow();
           if (layout != lastLayout) { lastLayout = layout; CoreBridge.Call(new { op = "layout", layout = KeyboardLayouts.Read() }); }
           // An administrator window in front blocks input; update the phone's badge.
-          if (foreground != lastForeground) { lastForeground = foreground; CoreBridge.Call(new { op = "appsChanged" }); CoreBridge.Call(new { op = "permissionChanged" }); }
+          if (resync || foreground != lastForeground)
+          {
+            lastForeground = foreground;
+            CoreBridge.Call(new { op = "appsChanged" });
+            CoreBridge.Call(new { op = "activeApp", appId = Services.Apps.ActiveAppId(foreground) });
+            CoreBridge.Call(new { op = "permissionChanged" });
+          }
           var volume = AudioVolume.Read(); CoreBridge.Call(new { op = "volume", value = volume?.Value, muted = volume?.Muted });
           // Running apps are read fresh for every list; installed apps are
           // rescanned at most every two minutes, or after a launch.
@@ -240,6 +254,9 @@ internal sealed class HostContext : ApplicationContext
     System.Media.SystemSounds.Beep.Play();
     return false;
   }
+  internal static string RemovalWarning(string issue) => issue == "notSaved"
+    ? "WinPalm couldn’t save the change. Access could return after restart. Keep WinPalm open while it retries, or retry in Devices."
+    : "Some device files couldn’t be deleted. WinPalm will retry automatically. You can also retry in Devices.";
   private void OnEvent(JsonElement value)
   {
     if (quitting) return;
@@ -249,6 +266,9 @@ internal sealed class HostContext : ApplicationContext
         Volatile.Write(ref resyncNeeded, 1);
         UpdatePollInterval(true);
         _ = Poll();
+        break;
+      case "deckChanged":
+        window?.DeckChanged();
         break;
       case "approvalRequested":
         var request = value.GetProperty("request"); var id = request.GetProperty("id").GetUInt64();
@@ -270,6 +290,11 @@ internal sealed class HostContext : ApplicationContext
         }
         break;
       case "failed": tray?.ShowBalloonTip(8000, "WinPalm server", value.GetProperty("message").GetString() ?? "See the WinPalm log for details.", ToolTipIcon.Warning); break;
+      case "removalIssueChanged":
+        var issue = value.GetProperty("issue").GetString();
+        if (issue != null) tray?.ShowBalloonTip(10000, "WinPalm device removal", RemovalWarning(issue), ToolTipIcon.Warning);
+        RefreshSoon();
+        break;
       case "notice": tray?.ShowBalloonTip(5000, "WinPalm", value.GetProperty("message").GetString() ?? "See the WinPalm log for details.", ToolTipIcon.Info); break;
     }
     RefreshSoon();
@@ -385,6 +410,7 @@ internal sealed class HostContext : ApplicationContext
       catch (InvalidOperationException error) { Diagnostics.Record(error); }
       if (automaticPause.Suspend(reason, paused)) CoreBridge.TryCall(new { op = "pause", paused = true });
     }
+    OnWindowThread(pointerLocator.Stop);
   }
   private void ResumeControl(ControlPauseReason reason)
   {
@@ -405,6 +431,9 @@ internal sealed class HostContext : ApplicationContext
     SystemEvents.DisplaySettingsChanged -= DisplaysChanged;
     System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged -= NetworkAddressChanged;
     CoreBridge.Event = null; CoreBridge.TryCall(new { op = "pause", paused = true }); CoreBridge.TryCall(new { op = "stop" });
+    Services.FindPointer = null;
+    Application.RemoveMessageFilter(inputOrigin);
+    pointerLocator.Dispose();
     foreach (var approval in approvals.Values.ToArray()) { approval.End(); approval.Dispose(); }
     approvals.Clear();
     if (window is { IsDisposed: false } liveWindow)
@@ -421,5 +450,14 @@ internal sealed class HostContext : ApplicationContext
   {
     if (disposing) ExitThreadCore();
     base.Dispose(disposing);
+  }
+}
+
+internal sealed class OriginFilter : IMessageFilter
+{
+  public bool PreFilterMessage(ref Message message)
+  {
+    InputOrigin.Observe(message.Msg);
+    return false;
   }
 }

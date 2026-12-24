@@ -26,6 +26,7 @@
     <Compile Include="../WinPalm/Services/DisplayPower.cs" Link="Services/DisplayPower.cs" />
     <Compile Include="../WinPalm/Services/SpeechLanguage.cs" Link="Services/SpeechLanguage.cs" />
     <Compile Include="../WinPalm/Services/SessionAvailability.cs" Link="Services/SessionAvailability.cs" />
+    <Compile Include="../WinPalm/Services/HostPolicies.cs" Link="Services/HostPolicies.cs" />
     <Compile Include="../WinPalm/UI/LayoutMath.cs" Link="UI/LayoutMath.cs" />
   </ItemGroup>
 </Project>

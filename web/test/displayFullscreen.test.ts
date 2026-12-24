@@ -10,6 +10,7 @@ let wrapper: VueWrapper | undefined
 beforeEach(async () => {
   vi.useFakeTimers()
   vi.stubGlobal('WebSocket', FakeSocket)
+  vi.stubGlobal('RTCPeerConnection', class {})
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
   vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
   Object.defineProperty(document, 'fullscreenEnabled', { configurable: true, value: false })
@@ -22,7 +23,7 @@ beforeEach(async () => {
   viewing = await import('../src/lib/screen')
   connection.connect()
   lastSocket().open()
-  lastSocket().receive({ ...welcome, features: { ...welcome.features, display: true, displayOriginal: true } })
+  lastSocket().receive({ ...welcome, features: { ...welcome.features, display: true, displayOriginal: true, displayTap: true } })
   document.body.innerHTML = '<main><button id="outside">Other control</button><div id="mount"></div></main><aside inert="">Already inert</aside>'
 })
 

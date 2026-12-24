@@ -3,21 +3,21 @@
 // primary store; the PC's copy is applied only when it is newer.
 
 import { reactive, watch } from 'vue'
-import { ACTION_KINDS } from './actions'
+import { ACTION_KINDS, actionProblem } from './actions'
 import { notify, onMessage, send, state } from './connection'
 import { keyboards, LIMITS, migrateKeyboards, presets, sanitizeBoard, type CustomKeyboard } from './customKeyboards'
-import { actionProblem } from './deck'
 import { token } from './device'
 import type { Action, SavedSettings, ServerMessage, SettingsSource } from './protocol'
 import { defaultSettings, migrate, settings, type GestureMap, type GestureSlot, type Settings } from './settings'
+import { equalJson } from './value'
 
 /**
  * Never saved on the PC or copied from another device: the name the PC knows
  * this device by, whether to remember it (a choice made per device, e.g. for a
- * shared tablet), and where the person left off (tab and deck page). The
+ * shared tablet), and where the person left off (tab, deck page and its pin). The
  * active custom keyboard is left out for the same reason.
  */
-export const UNSYNCED = ['version', 'deviceName', 'rememberDevice', 'tab', 'deckPage'] as const
+export const UNSYNCED = ['version', 'deviceName', 'rememberDevice', 'tab', 'deckPage', 'deckPinned'] as const
 
 export type SyncedPrefs = Omit<Settings, (typeof UNSYNCED)[number]>
 export type SyncedSettings = {
@@ -33,17 +33,21 @@ export const COPY_CATEGORIES = [
     keys: ['pointerSpeed', 'pointerAcceleration', 'tapToClick', 'twoFingerTapRightClick', 'longPress', 'tapAndDrag', 'dragLock', 'clickButtons', 'scrollSpeed', 'naturalScroll', 'momentum', 'scrollStrip', 'scrollStripSide', 'scrollStripWidth', 'scrollStripEdge', 'scrollHold', 'showTouches'],
   },
   {
+    id: 'quickActions', label: 'Quick Actions', hint: 'Trackpad shortcuts and their order',
+    keys: ['showQuickActions', 'quickActions'],
+  },
+  {
     id: 'gestures', label: 'Gestures', hint: 'Pinch and finger gestures',
     keys: ['pinchToZoom', 'pinchStyle', 'threeFingerDrag', 'threeFinger', 'fourFinger'],
   },
   {
     id: 'keyboard', label: 'Keyboard settings', hint: 'Keyboard mode, typing and key repeat',
-    keys: ['keyboard', 'functionRow', 'sidewaysKeyboard', 'sidewaysTurn', 'keyRepeat', 'stickyModifiers', 'textMode', 'liveTyping'],
+    keys: ['keyboard', 'functionRow', 'sidewaysKeyboard', 'sidewaysTurn', 'keyRepeat', 'stickyModifiers', 'textMode', 'liveTyping', 'simpleTyping'],
   },
-  { id: 'deck', label: 'Deck button size', hint: 'Button size on this device', keys: ['deckButtonSize'] },
+  { id: 'deck', label: 'Deck', hint: 'Button size and following the active app', keys: ['deckButtonSize', 'deckFollowApp'] },
   {
     id: 'display', label: 'Display', hint: 'Viewing controls, quality and preview space',
-    keys: ['displayControls', 'displayQuality', 'displaySplit', 'displayId'],
+    keys: ['displayControls', 'displayQuality', 'displaySplit', 'displayId', 'displayTapToClick', 'fullscreenTouch'],
   },
   {
     id: 'appearance', label: 'Appearance and feedback', hint: 'Theme, haptics and screen preferences',
@@ -90,7 +94,20 @@ function fnv1a(text: string): number {
 // The built-in keyboards get fresh random ids until first edited, so ids alone
 // never count as a change.
 const withoutIds = (key: string, value: unknown) => (key === 'id' ? undefined : value)
-const signature = (payload: SyncedSettings) => fnv1a(JSON.stringify(payload.settings) + JSON.stringify(payload.keyboards, withoutIds))
+const starterActions = defaultSettings().quickActions
+function signature(payload: SyncedSettings, legacy = false) {
+  // An upgrade alone must not look like a local edit and overwrite newer PC settings.
+  const { fullscreenTouch, ...withActions } = payload.settings
+  const { showQuickActions, quickActions, ...previous } = withActions
+  const prefs: Partial<SyncedPrefs> = !showQuickActions && equalJson(quickActions, starterActions) ? previous : withActions
+  if (legacy) {
+    // WinPalm 1.0.0 signed the same preferences before these options existed.
+    delete prefs.displayTapToClick
+    delete prefs.simpleTyping
+    delete prefs.deckFollowApp
+  }
+  return fnv1a(JSON.stringify(fullscreenTouch ? prefs : { ...prefs, fullscreenTouch }) + JSON.stringify(payload.keyboards, withoutIds))
+}
 
 interface Meta {
   /** When the person last changed a synced setting here, or 0 if never. */
@@ -136,7 +153,14 @@ export function retrySettingsBackup() {
 function loadMeta(): Meta {
   try {
     const stored = JSON.parse(localStorage.getItem(META_KEY) ?? 'null') as unknown
-    if (isRecord(stored) && isTime(stored.updatedAt) && typeof stored.hash === 'number') return { updatedAt: stored.updatedAt, hash: stored.hash }
+    if (isRecord(stored) && isTime(stored.updatedAt) && typeof stored.hash === 'number') {
+      const payload = buildPayload()
+      const { displayTapToClick, simpleTyping, deckFollowApp } = payload.settings
+      // Preserve the original edit time only if the old client signed these
+      // exact settings and none of the added preferences was changed locally.
+      const upgraded = !displayTapToClick && !simpleTyping && !deckFollowApp && stored.hash === signature(payload, true)
+      return { updatedAt: stored.updatedAt, hash: upgraded ? signature(payload) : stored.hash }
+    }
   } catch {
     // Unreadable: start over as if never customized.
   }

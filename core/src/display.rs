@@ -19,7 +19,8 @@ use tokio::sync::{Notify, mpsc, watch};
 
 use crate::api::{DisplayApprovalRequest, DisplayCommand, DisplayVideoFormat, HostEvent};
 use crate::host::{Outgoing, Shared};
-use crate::protocol::{DisplayInfo, DisplayQuality, ServerMessage};
+use crate::input::{Command, DisplayPoint};
+use crate::protocol::{DisplayInfo, DisplayOp, DisplayQuality, ServerMessage};
 
 const LEASE: Duration = Duration::from_secs(4);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
@@ -105,6 +106,33 @@ struct Active {
     cancel: watch::Sender<bool>,
     stopped: Arc<AtomicBool>,
     needs_keyframe: Arc<AtomicBool>,
+    target: Option<InputTarget>,
+}
+
+struct InputTarget {
+    display_id: u64,
+    retired: Arc<AtomicBool>,
+}
+
+impl Active {
+    fn lease_current(&self) -> bool {
+        self.alive.elapsed() < LEASE
+    }
+
+    fn replace_target(&mut self, shared: &Shared, display_id: Option<u64>) {
+        if let Some(target) = self.target.take() {
+            target.retired.store(true, Ordering::Release);
+            shared.engine(Command::EndDisplay(self.session));
+        }
+        self.target =
+            display_id.map(|display_id| InputTarget { display_id, retired: Arc::new(AtomicBool::new(false)) });
+    }
+
+    fn interrupt_input(&mut self, shared: &Shared) {
+        // Discard queued points as well as releasing any press already posted.
+        // The same capture can accept a new gesture after this interruption.
+        self.replace_target(shared, self.target.as_ref().map(|t| t.display_id));
+    }
 }
 
 struct Sources {
@@ -436,7 +464,11 @@ impl DisplayHub {
 
     pub(crate) fn alive(&self, session: u64, request: u32) {
         let mut active = self.active.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(active) = active.as_mut().filter(|a| a.session == session && a.request == request) {
+        // The transport can still be finishing a send when the lease expires.
+        // A delayed heartbeat must not revive it before its next check.
+        if let Some(active) =
+            active.as_mut().filter(|a| a.session == session && a.request == request && a.lease_current())
+        {
             active.alive = Instant::now();
         }
     }
@@ -448,23 +480,43 @@ impl DisplayHub {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .as_ref()
-                .is_some_and(|a| a.session == session && a.generation == generation && a.alive.elapsed() <= LEASE)
+                .is_some_and(|a| a.session == session && a.generation == generation && a.lease_current())
     }
 
-    pub(crate) fn focus(&self, shared: &Shared, session: u64, request: u32) {
-        if access(shared, session).is_err() || !(shared.permission)() {
+    pub(crate) fn set_target(&self, shared: &Shared, session: u64, generation: u64, display_id: Option<u64>) {
+        let mut guard = self.active.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(active) = guard.as_mut().filter(|a| a.session == session && a.generation == generation) {
+            active.replace_target(shared, display_id);
+        }
+    }
+
+    pub(crate) fn interrupt_input(&self, shared: &Shared) {
+        if let Some(active) = self.active.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
+            active.interrupt_input(shared);
+        }
+    }
+
+    // Keep the socket's exact order so a lift cannot overtake its press or
+    // resolve against a replaced capture.
+    pub(crate) fn input(&self, shared: &Shared, session: u64, request: u32, op: DisplayOp, x: f64, y: f64) {
+        if !(0.0..1.0).contains(&x) || !(0.0..1.0).contains(&y) || access(shared, session).is_err() {
             return;
         }
-        let generation = self
-            .active
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
-            .filter(|a| a.session == session && a.request == request)
-            .map(|a| a.generation);
-        if let Some(generation) = generation {
-            shared.delegate.display_command(session, DisplayCommand::Focus { generation });
+        let cancel = op == DisplayOp::Cancel || !(shared.permission)();
+        let mut guard = self.active.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(active) = guard.as_mut().filter(|a| a.session == session && a.request == request) else { return };
+        if cancel || !active.lease_current() {
+            active.interrupt_input(shared);
+            return;
         }
+        let Some(target) = &active.target else { return };
+        shared.engine(Command::Display {
+            session,
+            point: DisplayPoint { display_id: target.display_id, x, y },
+            op,
+            retired: target.retired.clone(),
+            deadline: (active.alive + LEASE).min(Instant::now() + Duration::from_millis(500)),
+        });
     }
 
     pub(crate) fn cancel(&self, shared: &Shared, session: Option<u64>, request: Option<u32>, message: &str) {
@@ -486,13 +538,17 @@ impl DisplayHub {
                     && request.is_none_or(|r| r == a.request)
                     && generation.is_none_or(|g| g == a.generation)
             }) {
-                guard.take()
+                let mut active = guard.take();
+                if let Some(viewer) = &mut active {
+                    viewer.stopped.store(true, Ordering::SeqCst);
+                    viewer.replace_target(shared, None);
+                }
+                active
             } else {
                 None
             }
         };
         if let Some(active) = active {
-            active.stopped.store(true, Ordering::SeqCst);
             let _ = active.cancel.send(true);
             shared.delegate.display_command(active.session, DisplayCommand::Stop { generation: active.generation });
             shared.send_to(active.session, state(active.request, "stopped", Some(message)));
@@ -531,7 +587,7 @@ impl DisplayHub {
         }
         let guard = self.active.lock().unwrap_or_else(|p| p.into_inner());
         let Some(active) =
-            guard.as_ref().filter(|a| a.session == session && a.generation == generation && a.alive.elapsed() <= LEASE)
+            guard.as_ref().filter(|a| a.session == session && a.generation == generation && a.lease_current())
         else {
             return Err(data);
         };
@@ -629,6 +685,7 @@ pub(crate) fn start(
         cancel,
         stopped: stopped.clone(),
         needs_keyframe: needs_keyframe.clone(),
+        target: None,
     });
     drop(guard);
     shared.send_to(session, state(request, "connecting", None));
@@ -889,7 +946,7 @@ async fn run(
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .as_ref()
-            .is_some_and(|a| a.generation == generation && a.alive.elapsed() <= LEASE);
+            .is_some_and(|a| a.generation == generation && a.lease_current());
         if !alive {
             return Err("Viewing stopped because the phone is no longer active.".into());
         }
@@ -1119,6 +1176,28 @@ async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_late_heartbeat_cannot_revive_a_view_waiting_for_transport_cleanup() {
+        let hub = DisplayHub::default();
+        let expired = Instant::now() - LEASE;
+        *hub.active.lock().unwrap() = Some(Active {
+            session: 1,
+            request: 2,
+            generation: 3,
+            original: false,
+            alive: expired,
+            frames: mpsc::channel(2).0,
+            latest: Arc::default(),
+            cancel: watch::channel(false).0,
+            stopped: Arc::default(),
+            needs_keyframe: Arc::default(),
+            target: None,
+        });
+        hub.alive(1, 2);
+        assert_eq!(hub.active.lock().unwrap().as_ref().unwrap().alive, expired);
+    }
+
     #[test]
     fn internal_errors_are_friendly_not_raw() {
         let message = internal("ICE agent: socket 10.0.0.2:5000 reset");

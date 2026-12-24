@@ -2,14 +2,15 @@
 // explain a problem before the PC rejects the save.
 
 import { reactive, watch } from 'vue'
+import { ACTION_LIMITS, actionProblem } from './actions'
 import { notify, onMessage, send, state } from './connection'
-import { MEDIA, SYSTEM } from './actions'
-import { equalJson } from './value'
+import { Key } from './keys'
+import { Mod } from './protocol'
+import { clone, equalJson } from './value'
 import type { Action, Deck, DeckPage, Tile } from './protocol'
 
-export const LIMITS = { pages: 24, tiles: 64, label: 80, text: 4096, name: 512, steps: 64, depth: 3, delayMs: 10_000,
-  // The whole deck as compact JSON; matches the PC's MAX_DECK_BYTES.
-  bytes: 1024 * 1024 - 4 * 1024 }
+export { actionProblem, clone }
+export const LIMITS = { pages: 24, tiles: 64, label: 80, bytes: 1024 * 1024 - 4 * 1024, ...ACTION_LIMITS }
 
 export function newId(prefix = 't'): string {
   const bytes = crypto.getRandomValues(new Uint8Array(6))
@@ -17,67 +18,12 @@ export function newId(prefix = 't'): string {
 }
 
 const encoder = new TextEncoder()
-/** The PC limits text by its UTF-8 size. */
-const tooLong = (text: string, limit = LIMITS.text) => encoder.encode(text).length > limit
-
-/** Returns a problem with the action, or '' when it can be saved. */
-export function actionProblem(action: Action, depth = 0): string {
-  if (!action || typeof action !== 'object') return 'Choose an action.'
-  switch (action.kind) {
-    case 'keys':
-      if (!Number.isInteger(action.code) || action.code < 0 || action.code > 0xff) return 'Pick a key.'
-      if (action.char !== undefined && (typeof action.char !== 'string' || tooLong(action.char, 16))) return 'Choose a valid shortcut character.'
-      return !Number.isInteger(action.mods) || action.mods < 0 || action.mods > 0xffff || (action.mods & ~0x1f) !== 0 ? 'Choose valid modifiers.' : ''
-    case 'text':
-      if (typeof action.text !== 'string' || !action.text) return 'Enter the text to type.'
-      if (action.enter !== undefined && typeof action.enter !== 'boolean') return 'Choose whether to press Return.'
-      return tooLong(action.text) ? 'The text is too long.' : ''
-    case 'shell':
-      if (typeof action.command !== 'string' || !action.command.trim()) return 'Enter a PowerShell command.'
-      return tooLong(action.command) ? 'The command is too long.' : ''
-    case 'url':
-      if (typeof action.url !== 'string') return 'Enter a full link.'
-      if (tooLong(action.url)) return 'The link is too long.'
-      return /^[a-z][\w+.-]*:\S+/i.test(action.url.trim()) ? '' : 'Enter a full link, like https://example.com.'
-    case 'app':
-      return typeof action.id === 'string' && action.id && !tooLong(action.id, LIMITS.name) && (action.op === undefined || ['open', 'toggle', 'hide', 'quit'].includes(action.op)) ? '' : 'Choose an app.'
-    case 'shortcut':
-      if (typeof action.name !== 'string' || !action.name.trim()) return 'Enter the name of an automation configured in WinPalm on the PC.'
-      return tooLong(action.name, LIMITS.name) ? 'The automation name is too long.' : ''
-    case 'delay':
-      return Number.isInteger(action.ms) && action.ms >= 0 && action.ms <= LIMITS.delayMs ? '' : 'Waits are limited to 10 seconds.'
-    case 'mouse':
-      return ['left', 'right', 'middle', 'back', 'forward'].includes(action.button) && Number.isInteger(action.clicks ?? 1) && (action.clicks ?? 1) >= 1 && (action.clicks ?? 1) <= 3 ? '' : 'Use one to three clicks and a mouse button.'
-    case 'sequence': {
-      if (!Array.isArray(action.steps)) return 'Add at least one step.'
-      if (depth >= LIMITS.depth - 1 && action.steps.some((s) => s.kind === 'sequence')) return 'Sequences can only be nested a few levels deep.'
-      if (action.steps.length === 0) return 'Add at least one step.'
-      if (action.steps.length > LIMITS.steps) return `Sequences are limited to ${LIMITS.steps} steps.`
-      for (const [i, step] of action.steps.entries()) {
-        const problem = actionProblem(step, depth + 1)
-        if (problem) return `Step ${i + 1}: ${problem}`
-      }
-      return ''
-    }
-    case 'media':
-      return Object.hasOwn(MEDIA, action.key) ? '' : 'Choose a media key.'
-    case 'system':
-      return Object.hasOwn(SYSTEM, action.name) ? '' : 'Choose a PC action.'
-    default:
-      return 'Choose an action supported by this version of WinPalm.'
-  }
-}
-
-/** Plain deep copy; reactive proxies cannot go through structuredClone. */
-export function clone<T>(value: T): T {
-  return JSON.parse(JSON.stringify(value)) as T
-}
 
 /** The last deck the PC accepted, restored if a save is rejected. A copy,
  * because editing (dragging tiles) changes the shown deck in place. */
 let confirmed: Deck | null = state.deck ? clone(state.deck) : null
 export const deckHistory = reactive({ saving: false, undo: 0, redo: 0 })
-interface Edit { before: Deck; after: Deck }
+interface Edit { before: Deck; after: Deck; bytes: number }
 const undo: Edit[] = []
 const redo: Edit[] = []
 let historyEpoch = 0
@@ -86,6 +32,7 @@ let pending: {
   id: number
   next: Deck
   before: Deck
+  bytes: number
   record: boolean
   resolve: (saved: boolean) => void
   timer: ReturnType<typeof setTimeout>
@@ -103,6 +50,8 @@ function clearHistory() {
 }
 
 const same = (a: Deck | null, b: Deck) => equalJson(a, b)
+const overKb = (bytes: number) => Math.max(1, Math.ceil((bytes - LIMITS.bytes) / 1000))
+const sizeOf = (deck: Deck) => encoder.encode(JSON.stringify(deck)).length
 
 function finishSave(ok: boolean, message?: string) {
   const saving = pending
@@ -115,10 +64,14 @@ function finishSave(ok: boolean, message?: string) {
     if (confirmed) state.deck = clone(confirmed)
     if (message) notify(message, 'warning', 'deck')
   } else if (saving.record && confirmed && same(confirmed, saving.next) && !same(saving.before, saving.next)) {
-    undo.push({ before: saving.before, after: clone(saving.next) })
+    // Confirmed snapshots are immutable. Share them across consecutive edits
+    // and budget history without serializing all the old snippets again.
+    const beforeBytes = sizeOf(saving.before)
+    // A legacy deck cannot be sent back to the host after it has been trimmed.
+    if (beforeBytes <= LIMITS.bytes) undo.push({ before: saving.before, after: confirmed, bytes: beforeBytes + saving.bytes })
     redo.length = 0
-    // Keep history useful without retaining unbounded snippet contents.
-    while (undo.length > 20 || (undo.length > 1 && JSON.stringify(undo).length > 1024 * 1024)) undo.shift()
+    let bytes = undo.reduce((total, edit) => total + edit.bytes, 0)
+    while (undo.length > 20 || (undo.length > 1 && bytes > 1024 * 1024)) bytes -= undo.shift()!.bytes
     counts()
   }
   saving.resolve(ok)
@@ -147,16 +100,14 @@ watch(() => state.status, (status) => {
   if (status !== 'connected') finishSave(false, 'Lost the connection. Your edit is still here; reconnect and save again.')
 }, { flush: 'sync' })
 
-const overKb = (bytes: number) => Math.max(1, Math.ceil((bytes - LIMITS.bytes) / 1000))
-const sizeOf = (deck: Deck) => encoder.encode(JSON.stringify(deck)).length
-
 /** Resolve only after the PC accepted the change, keeping drafts on failure. */
 export function saveDeck(deck: Deck, record = true): Promise<boolean> {
   if (pending) {
     notify('Wait for the current Deck change to finish.', 'info', 'deck')
     return Promise.resolve(false)
   }
-  const bytes = sizeOf(deck)
+  const json = JSON.stringify(deck)
+  const bytes = encoder.encode(json).length
   if (bytes > LIMITS.bytes) {
     // A deck saved before the limit existed can't be saved while it is over
     // it. Let it shrink on the phone until it fits, then save it once.
@@ -171,12 +122,13 @@ export function saveDeck(deck: Deck, record = true): Promise<boolean> {
   }
   return new Promise((resolve) => {
     const id = ++nextSaveId
+    const next = JSON.parse(json) as Deck
     pending = {
-      id, next: clone(deck), before: clone(confirmed ?? deck), record, resolve,
+      id, next, before: confirmed ?? next, bytes, record, resolve,
       timer: setTimeout(() => finishSave(false, 'The PC hasn’t confirmed this change. Your edit is still here; try saving again.'), 8000),
     }
     deckHistory.saving = true
-    if (!send({ t: 'deckSave', deck: clone(deck), id, ...(state.deckRevision !== undefined ? { revision: state.deckRevision } : {}) })) {
+    if (!send({ t: 'deckSave', deck: next, id, ...(state.deckRevision !== undefined ? { revision: state.deckRevision } : {}) })) {
       finishSave(false, 'Not connected to the PC, so the deck wasn’t changed.')
     }
   })
@@ -206,6 +158,39 @@ export function newPage(name: string, columns = 4): DeckPage {
 
 export function newTile(action: Action, label = ''): Tile {
   return { id: newId(), label, action }
+}
+
+export function pageForApp(pages: DeckPage[], appId: string): DeckPage | undefined {
+  return pages.find((page) => page.appId === appId)
+}
+
+type StarterPage = { name: string; appId?: string; tiles: Omit<Tile, 'id'>[] }
+
+export const STARTER_PAGES: StarterPage[] = [
+  {
+    name: 'PowerPoint',
+    tiles: [
+      { label: 'Previous slide', icon: { kind: 'symbol', name: 'arrow-left' }, action: { kind: 'keys', code: Key.Left, mods: 0 } },
+      { label: 'Next slide', icon: { kind: 'symbol', name: 'arrow-right' }, action: { kind: 'keys', code: Key.Right, mods: 0 } },
+      { label: 'Black screen', icon: { kind: 'symbol', name: 'monitor' }, action: { kind: 'keys', code: Key.B, mods: 0, char: 'b' } },
+    ],
+  },
+  {
+    name: 'VS Code',
+    tiles: [
+      { label: 'Go to File', icon: { kind: 'symbol', name: 'file-text' }, action: { kind: 'keys', code: Key.P, mods: Mod.Control, char: 'p' } },
+      { label: 'Find in Files', icon: { kind: 'symbol', name: 'search' }, action: { kind: 'keys', code: Key.F, mods: Mod.Control | Mod.Shift, char: 'f' } },
+      { label: 'Terminal', icon: { kind: 'symbol', name: 'terminal' }, action: { kind: 'keys', code: Key.Grave, mods: Mod.Control } },
+    ],
+  },
+]
+
+export function makeStarterPage(starter: StarterPage): DeckPage {
+  return {
+    ...newPage(starter.name, 3),
+    ...(starter.appId ? { appId: starter.appId } : {}),
+    tiles: starter.tiles.map((tile) => ({ ...tile, id: newId() })),
+  }
 }
 
 /** Add a tile to the page the user last looked at. Returns the page name,

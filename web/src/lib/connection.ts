@@ -47,7 +47,8 @@ const OPEN_TIMEOUT_MS = 5000
 const BACKOFF_MS = [250, 500, 1000, 2000, 3500, 5000]
 const PAIR_ATTEMPTS = 3
 const PAIR_RETRY_MS = 1000
-const MAX_BUFFERED = 64 * 1024
+// Even 1 KiB represents more than a hundred 9-byte pointer positions.
+const MOTION_BACKLOG = 1024
 
 export const state = reactive({
   status: 'idle' as Status,
@@ -64,7 +65,7 @@ export const state = reactive({
   sessionKey: '',
   denied: null as { reason: DenyReason; retryAfter?: number } | null,
   byeReason: '',
-  latency: 0,
+  latency: null as number | null,
   attempts: 0,
   notices: [] as Notice[],
   apps: [] as AppEntry[],
@@ -72,6 +73,8 @@ export const state = reactive({
 })
 
 export const labels = shallowRef(new LabelMap())
+/** A click, drag or gesture action can change where the next live edit lands. */
+export const caretRevision = shallowRef(0)
 
 type Listener = (message: ServerMessage) => void
 const listeners = new Set<Listener>()
@@ -91,7 +94,7 @@ let lastHeard = 0
 /** When the current socket was created. */
 let openedAt = 0
 let pingId = 0
-let pingSent = new Map<number, number>()
+const pingSent = new Map<number, number>()
 let noticeId = 0
 let actionId = 0
 const pendingActions = new Map<number, { resolve: (r: { ok: boolean; message?: string }) => void; timer: ReturnType<typeof setTimeout> }>()
@@ -132,6 +135,8 @@ function settleActions() {
 
 function teardown() {
   clearTimers()
+  pingSent.clear()
+  state.latency = null
   if (ws) {
     ws.onopen = ws.onclose = ws.onmessage = ws.onerror = null
     try {
@@ -272,6 +277,7 @@ export function disconnect(forget: boolean) {
   if (forget) {
     token.set(null)
     lastHost.set('')
+    state.sessionKey = ''
     clearAppIcons()
   }
   state.status = 'idle'
@@ -295,7 +301,7 @@ function handle(message: ServerMessage) {
       state.status = 'connected'
       state.attempts = 0
       state.hostName = message.host.name
-      lastHost.set(message.host.name)
+      lastHost.set(message.host.name, message.host.homeScreenName)
       state.hostVersion = message.host.version
       state.features = message.features
       state.deck = message.deck
@@ -321,12 +327,14 @@ function handle(message: ServerMessage) {
       state.denied = { reason: message.reason, retryAfter: message.retryAfter }
       state.status = message.reason === 'unknown' ? 'idle' : 'denied'
       if (message.reason === 'unknown') state.byeReason = 'This device is no longer paired with the PC. Pair it again.'
+      pendingAuth = null
+      teardown()
       break
     case 'pong': {
       const sent = pingSent.get(message.id)
-      if (sent) {
+      if (sent !== undefined) {
         const rtt = performance.now() - sent
-        state.latency = state.latency ? Math.round(state.latency * 0.7 + rtt * 0.3) : Math.round(rtt)
+        state.latency = Math.round(state.latency === null ? rtt : state.latency * 0.7 + rtt * 0.3)
         pingSent.delete(message.id)
       }
       break
@@ -349,6 +357,7 @@ function handle(message: ServerMessage) {
       state.volume = null
       break
     case 'paused':
+      if (message.paused) pointer.reset()
       state.paused = message.paused
       break
     case 'capsLock':
@@ -373,7 +382,9 @@ function handle(message: ServerMessage) {
     }
     case 'bye':
       state.byeReason = message.reason
-      if (!message.reconnect) {
+      // The server has already stopped processing input. Don't wait for TCP close.
+      if (message.reconnect) connectionLost()
+      else {
         // Disconnected or removed on the PC: only the person here reconnects.
         teardown()
         state.status = 'idle'
@@ -397,12 +408,10 @@ function handle(message: ServerMessage) {
 
 function startHeartbeat() {
   clearInterval(heartbeat)
-  pingSent = new Map()
   heartbeat = setInterval(() => {
-    if (!ws || ws.readyState !== WebSocket.OPEN) return
-    if (Date.now() - lastHeard > DEAD_AFTER_MS) {
-      // The socket looks open but nothing is arriving (Wi-Fi dropped). Its
-      // close handshake can take a minute on a half-open link, so don't wait.
+    if (!ws) return
+    if (ws.readyState !== WebSocket.OPEN || Date.now() - lastHeard > DEAD_AFTER_MS) {
+      // A lost Wi-Fi link can leave a socket stuck open or closing for a minute.
       connectionLost()
       return
     }
@@ -422,9 +431,25 @@ export function send(message: ClientMessage): boolean {
   // Input sent mid-handshake can reach the PC after the welcome, which makes
   // this side forget held keys, so their key ups would never follow.
   if (state.status !== 'connected' && message.t !== 'hello' && message.t !== 'ping') return false
+  // Display moves are absolute. Skip intermediate positions on a slow link;
+  // the lift includes the final position and must always get through.
+  if (ws.bufferedAmount > MOTION_BACKLOG &&
+      ((message.t === 'displayTouch' && message.op === 'move') ||
+       (message.t === 'displayTransform' && message.phase === 'change'))) return false
   // A click must land where the pointer is now, not before the last frame.
-  if (message.t !== 'ping' && message.t !== 'hello') pointer.flush()
+  if (message.t === 'release') pointer.reset()
+  else if (message.t !== 'ping' && message.t !== 'hello' && message.t !== 'displayAlive') pointer.flush()
   ws.send(JSON.stringify(message))
+  // Invalidate only after sending. Scrolling, pointer motion and local
+  // preview gestures leave the current typing context intact.
+  if ((message.t === 'button' && message.op !== 'up') ||
+      message.t === 'displayTap' ||
+      (message.t === 'displayTouch' && (message.op === 'dragStart' || message.op === 'rightClick')) ||
+      message.t === 'appAction' ||
+      (message.t === 'action' && message.action.kind !== 'media' && message.action.kind !== 'delay'
+        && !(message.action.kind === 'system' && message.action.name === 'findPointer'))) {
+    caretRevision.value++
+  }
   return true
 }
 
@@ -434,23 +459,28 @@ export function sendBinary(data: ArrayBuffer): boolean {
   return true
 }
 
-/** Run an action and resolve with the PC's result. */
-export function runAction(action: Action): Promise<{ ok: boolean; message?: string }> {
+function requestAction(makeMessage: (id: number) => ClientMessage, onTimeout: { ok: boolean; message?: string }) {
   const id = ++actionId
-  return new Promise((resolve) => {
-    if (!send({ t: 'action', action, id })) {
+  return new Promise<{ ok: boolean; message?: string }>((resolve) => {
+    if (!send(makeMessage(id))) {
       resolve({ ok: false, message: 'Not connected to the PC.' })
       return
     }
-    // The PC answers every action with an id, but a long one (a shell
-    // command, a queue of steps) may still be running: stop waiting without
-    // calling it a failure. A late failure still arrives as an error notice.
     const timer = setTimeout(() => {
       pendingActions.delete(id)
-      resolve({ ok: true })
+      resolve(onTimeout)
     }, 15000)
     pendingActions.set(id, { resolve, timer })
   })
+}
+
+/** A sequence or shell command can still be running after the wait. */
+export function runAction(action: Action) {
+  return requestAction((id) => ({ t: 'action', action, id }), { ok: true })
+}
+
+export function moveWindow(appId: string, displayId: string) {
+  return requestAction((id) => ({ t: 'moveWindow', id, appId, displayId }), { ok: false, message: 'The PC hasn’t confirmed the move.' })
 }
 
 const ICON_BUCKETS = [64, 128, 256, 512]
@@ -476,6 +506,7 @@ export function iconUrl(appId: string, size = 128): string {
  */
 export const pointer = (() => {
   const MIN_GAP_MS = 6
+  const MAX_AGE_MS = 100
   let mx = 0
   let my = 0
   let sx = 0
@@ -484,42 +515,44 @@ export const pointer = (() => {
   /** Zoom and rotation summed since the last frame, by gesture kind. */
   const gestures = new Map<GestureKind, { phase: number; value: number }>()
   let timer: ReturnType<typeof setTimeout> | undefined
-  let queued = false
+  let queuedAt: number | undefined
   let lastSent = 0
 
-  const cancel = () => {
+  const reset = () => {
     clearTimeout(timer)
     timer = undefined
-    queued = false
+    queuedAt = undefined
+    mx = my = sx = sy = 0
+    scrollPhase = ScrollPhase.None
+    gestures.clear()
   }
   const flush = (force = false) => {
-    cancel()
-    if (!ws || ws.readyState !== WebSocket.OPEN) return
-    if (!force && ws.bufferedAmount > MAX_BUFFERED) {
-      queued = true
-      timer = setTimeout(() => flush(), 8)
+    if (queuedAt === undefined) return
+    const now = performance.now()
+    // Bound a batch from its first sample. A long stall must not replay a
+    // pile of motion on recovery, even when a click forces a flush.
+    if (!ws || !isOpen() || state.paused || now - queuedAt >= MAX_AGE_MS) {
+      reset()
       return
     }
-    if (mx !== 0 || my !== 0) {
-      sendBinary(encodeMove(mx, my))
-      mx = my = 0
+    if (!force && ws.bufferedAmount > MOTION_BACKLOG) {
+      timer = setTimeout(() => flush(), 16)
+      return
     }
-    if (scrollPhase !== ScrollPhase.None) {
-      sendBinary(encodeScroll(scrollPhase, sx, sy))
-      sx = sy = 0
-      scrollPhase = ScrollPhase.None
-    }
+    if (mx !== 0 || my !== 0) sendBinary(encodeMove(mx, my))
+    if (scrollPhase !== ScrollPhase.None) sendBinary(encodeScroll(scrollPhase, sx, sy))
     for (const [kind, g] of gestures) sendBinary(encodeGesture(kind, g.phase, g.value))
-    gestures.clear()
-    lastSent = performance.now()
+    reset()
+    lastSent = now
   }
   const schedule = () => {
-    if (queued) return
-    queued = true
-    const wait = MIN_GAP_MS - (performance.now() - lastSent)
+    if (queuedAt !== undefined) return
+    if (!isOpen() || state.paused) { reset(); return }
+    queuedAt = performance.now()
+    const wait = MIN_GAP_MS - (queuedAt - lastSent)
     if (wait <= 0) {
       // After the current event handler, so coalesced samples go out as one.
-      queueMicrotask(() => queued && flush())
+      queueMicrotask(() => { if (timer === undefined) flush() })
     } else {
       timer = setTimeout(() => flush(), wait)
     }
@@ -548,7 +581,7 @@ export const pointer = (() => {
     },
     fling(vx: number, vy: number) {
       flush(true)
-      sendBinary(encodeFling(vx, vy))
+      if (ws && ws.bufferedAmount <= MOTION_BACKLOG) sendBinary(encodeFling(vx, vy))
     },
     /** A zoom or rotation step, or a smart zoom. Steps between frames add up. */
     gesture(kind: GestureKind, phase: number, value: number) {
@@ -570,12 +603,7 @@ export const pointer = (() => {
     flush() {
       flush(true)
     },
-    reset() {
-      cancel()
-      mx = my = sx = sy = 0
-      scrollPhase = ScrollPhase.None
-      gestures.clear()
-    },
+    reset,
   }
 })()
 

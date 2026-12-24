@@ -65,6 +65,8 @@ describe('confirmed Deck saves and history', () => {
       accept(trimmed, 5)
       expect(await saving).toBe(true)
       expect(conn.state.deck).toEqual(trimmed)
+      expect(deckLib.deckHistory.undo).toBe(0)
+      expect(await deckLib.undoDeck()).toBe(false)
     })
 
     it('refuses edits that do not shrink the draft and keeps the draft', async () => {
@@ -95,6 +97,23 @@ describe('confirmed Deck saves and history', () => {
     expect(lastSocket().sent.at(-1)).toMatchObject({ t: 'deckSave' })
   })
 
+  it('bounds large undo histories and keeps their snapshots independent of the editable deck', async () => {
+    const socket = lastSocket()
+    socket.acceptDeckSaves = true
+    const draft = deckOfSize(400_000)
+    for (const name of ['First', 'Second', 'Third']) {
+      draft.pages[0]!.name = name
+      expect(await deckLib.saveDeck(draft)).toBe(true)
+    }
+    expect(deckLib.deckHistory.undo).toBe(1)
+    draft.pages[0]!.name = 'Unsent'
+    conn.state.deck!.pages[0]!.name = 'Local'
+    expect(await deckLib.undoDeck()).toBe(true)
+    expect(conn.state.deck!.pages[0]!.name).toBe('Second')
+    expect(await deckLib.undoDeck()).toBe(false)
+    expect(await deckLib.redoDeck()).toBe(true)
+    expect(conn.state.deck!.pages[0]!.name).toBe('Third')
+  })
 
   it('records icon edits when the PC serializes object properties in a different order', async () => {
     const next: Deck = { version: 1, pages: [{ ...initial.pages[0]!, tiles: [{ id: 'tile', label: 'Example', action: { kind: 'media', key: 'mute' }, icon: { kind: 'symbol', name: 'volume-x' } }] }] }

@@ -3,7 +3,7 @@
 //! Pixels never cross the JSON desktop ABI and are never written to disk.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock, Weak, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
@@ -40,6 +40,22 @@ struct Service {
     refresh: Arc<AtomicBool>,
 }
 static SERVICE: OnceLock<Service> = OnceLock::new();
+static ACTIVE_TARGET: Mutex<Option<(u64, RECT)>> = Mutex::new(None);
+
+pub(crate) fn target_bounds(display_id: u64) -> Option<RECT> {
+    ACTIVE_TARGET.lock().unwrap_or_else(|p| p.into_inner()).filter(|(id, _)| *id == display_id).map(|(_, rect)| rect)
+}
+
+fn set_active_target(target: Option<(u64, RECT)>) {
+    *ACTIVE_TARGET.lock().unwrap_or_else(|p| p.into_inner()) = target;
+}
+
+fn clear_active_target(generation: u64) {
+    let mut slot = ACTIVE_TARGET.lock().unwrap_or_else(|p| p.into_inner());
+    if slot.is_some_and(|(id, _)| id == generation) {
+        *slot = None;
+    }
+}
 
 pub(crate) fn command(host: &Arc<CoreHost>, session: u64, command: DisplayCommand) {
     let service = SERVICE.get_or_init(|| {
@@ -56,7 +72,10 @@ pub(crate) fn command(host: &Arc<CoreHost>, session: u64, command: DisplayComman
     });
     match &command {
         DisplayCommand::Start { generation, .. } => service.gate.start(*generation),
-        DisplayCommand::Stop { generation } => service.gate.stop(*generation),
+        DisplayCommand::Stop { generation } => {
+            service.gate.stop(*generation);
+            clear_active_target(*generation);
+        }
         _ => {}
     }
     if let Err(error) = service.tx.try_send(Job { host: Arc::downgrade(host), session, command }) {
@@ -128,6 +147,7 @@ fn worker(rx: mpsc::Receiver<Job>, gate: Arc<Gate>, refresh: Arc<AtomicBool>) {
                                 continue;
                             }
                             active = None;
+                            set_active_target(None);
                             let settings = Settings {
                                 session: job.session,
                                 generation,
@@ -141,13 +161,20 @@ fn worker(rx: mpsc::Receiver<Job>, gate: Arc<Gate>, refresh: Arc<AtomicBool>) {
                                 software_only: false,
                             };
                             match Capture::new(job.host, settings) {
-                                Ok(capture) if gate.current(generation) => active = Some(capture),
-                                Ok(_) => {}
+                                Ok(capture) if gate.current(generation) => {
+                                    set_active_target(Some((generation, capture.output.desc.DesktopCoordinates)));
+                                    host.set_display_target(job.session, generation, Some(generation));
+                                    active = Some(capture);
+                                }
+                                Ok(_) => {
+                                    host.set_display_target(job.session, generation, None);
+                                }
                                 Err(message) => host.display_failed(job.session, generation, message),
                             }
                         }
                         DisplayCommand::Stop { generation } => {
                             if active.as_ref().is_some_and(|c| c.settings.generation == generation) {
+                                clear_active_target(generation);
                                 active = None;
                             }
                         }
@@ -157,37 +184,18 @@ fn worker(rx: mpsc::Receiver<Job>, gate: Arc<Gate>, refresh: Arc<AtomicBool>) {
                                 .filter(|c| c.settings.generation == generation && gate.current(generation))
                                 && let Err(message) = capture.configure(fps, bitrate)
                             {
+                                clear_active_target(generation);
                                 host.display_failed(job.session, generation, message);
                                 active = None;
                             }
                         }
                         DisplayCommand::KeyFrame { generation } => {
-                            if let Some(capture) = active.as_mut().filter(|c| c.settings.generation == generation) {
+                            if let Some(capture) = active
+                                .as_mut()
+                                .filter(|c| c.settings.generation == generation && gate.current(generation))
+                            {
                                 capture.keyframe = true;
                                 capture.cancel_refinement();
-                            }
-                        }
-                        DisplayCommand::Focus { generation } => {
-                            if let Some(capture) = active
-                                .as_ref()
-                                .filter(|c| c.settings.generation == generation && gate.current(generation))
-                                && desktop_available()
-                                && crate::input::windows::has_post_permission()
-                            {
-                                let Some(output) = outputs()
-                                    .ok()
-                                    .and_then(|v| v.into_iter().find(|o| o.id == capture.settings.display))
-                                else {
-                                    continue;
-                                };
-                                let r = output.desc.DesktopCoordinates;
-                                // SAFETY: absolute coordinates in this selected monitor's desktop rectangle.
-                                unsafe {
-                                    windows_sys::Win32::UI::WindowsAndMessaging::SetCursorPos(
-                                        r.left + (r.right - r.left) / 2,
-                                        r.top + (r.bottom - r.top) / 2,
-                                    );
-                                }
                             }
                         }
                     }
@@ -200,16 +208,19 @@ fn worker(rx: mpsc::Receiver<Job>, gate: Arc<Gate>, refresh: Arc<AtomicBool>) {
             continue;
         };
         let Some(host) = capture.host.upgrade() else {
+            clear_active_target(capture.settings.generation);
             active = None;
             continue;
         };
         if !gate.current(capture.settings.generation)
             || !host.display_capture_active(capture.settings.session, capture.settings.generation)
         {
+            clear_active_target(capture.settings.generation);
             active = None;
             continue;
         }
         if !desktop_available() {
+            clear_active_target(capture.settings.generation);
             host.display_failed(
                 capture.settings.session,
                 capture.settings.generation,
@@ -221,6 +232,7 @@ fn worker(rx: mpsc::Receiver<Job>, gate: Arc<Gate>, refresh: Arc<AtomicBool>) {
         if refresh.swap(false, Ordering::AcqRel)
             && let Err(message) = capture.refresh_output()
         {
+            clear_active_target(capture.settings.generation);
             host.display_failed(capture.settings.session, capture.settings.generation, message);
             active = None;
             continue;
@@ -233,11 +245,14 @@ fn worker(rx: mpsc::Receiver<Job>, gate: Arc<Gate>, refresh: Arc<AtomicBool>) {
             capture.next = now + Duration::from_micros(1_000_000 / capture.settings.fps.clamp(1, 60) as u64);
         }
         if let Err(message) = capture.tick(&host, &gate) {
+            clear_active_target(capture.settings.generation);
             host.display_failed(capture.settings.session, capture.settings.generation, message);
             active = None;
         }
     }
-    drop(active);
+    if let Some(capture) = active.take() {
+        clear_active_target(capture.settings.generation);
+    }
     // SAFETY: matches this thread's successful initialization.
     unsafe {
         CoUninitialize();
@@ -648,6 +663,7 @@ impl Capture {
         let mut replacement = Self::new(self.host.clone(), self.settings.clone())?;
         replacement.began = self.began;
         *self = replacement;
+        set_active_target(Some((self.settings.generation, self.output.desc.DesktopCoordinates)));
         Ok(())
     }
     fn refresh_output(&mut self) -> Result<()> {

@@ -40,6 +40,8 @@ pub struct DeckPage {
     /// Preferred columns on a phone in portrait; tablets scale up.
     #[serde(default = "default_columns")]
     pub columns: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_id: Option<String>,
     pub tiles: Vec<Tile>,
 }
 
@@ -63,7 +65,7 @@ pub struct Tile {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum TileIcon {
-    /// The icon of a Mac app, by bundle identifier.
+    /// The icon of a Windows app, by catalog identifier.
     App {
         id: String,
     },
@@ -90,7 +92,10 @@ pub enum DeckError {
     TooLarge,
     #[error("{0}")]
     Invalid(String),
-    #[error("This deck is too large to save: it’s {} KB over the limit. Remove some buttons, or shorten long text and sequences.", .0.saturating_sub(MAX_DECK_BYTES).div_ceil(1000).max(1))]
+    #[error(
+        "This deck is too large to save: it’s {} KB over the limit. Remove some buttons, or shorten long text and sequences.",
+        .0.saturating_sub(MAX_DECK_BYTES).div_ceil(1000).max(1)
+    )]
     Oversized(usize),
 }
 
@@ -173,6 +178,9 @@ impl Deck {
             if !(1..=8).contains(&page.columns) {
                 return Err(within(invalid("Pages can have 1 to 8 columns."), on_page));
             }
+            if page.app_id.as_deref().is_some_and(|id| !valid_app_id(id)) {
+                return Err(within(invalid("Choose a valid Windows app for this page."), on_page));
+            }
             if page.tiles.len() > MAX_TILES {
                 return Err(DeckError::TooLarge);
             }
@@ -201,6 +209,10 @@ impl Deck {
         }
         Ok(())
     }
+}
+
+pub(crate) fn valid_app_id(id: &str) -> bool {
+    !id.trim().is_empty() && id.len() <= MAX_NAME && !id.chars().any(char::is_control)
 }
 
 fn check_label(label: &str) -> Result<(), DeckError> {
@@ -247,26 +259,37 @@ pub fn validate_action(action: &Action, depth: usize) -> Result<(), DeckError> {
                 ));
             }
         }
-        Action::Text { text, .. } | Action::Shell { command: text } => {
+        Action::Text { text, .. } => {
             if text.len() > MAX_TEXT {
-                return Err(invalid("Text to type and PowerShell commands can be up to 4 KB."));
+                return Err(invalid("The text is too long. Shorten it and try again."));
+            }
+        }
+        Action::Shell { command } => {
+            if command.trim().is_empty() {
+                return Err(invalid("Enter a PowerShell command to run."));
+            }
+            if command.len() > MAX_TEXT {
+                return Err(invalid("The command is too long. Shorten it and try again."));
             }
         }
         Action::Url { url } => {
             if url.len() > MAX_TEXT {
-                return Err(invalid("Links can be up to 4 KB."));
+                return Err(invalid("The link is too long. Shorten it and try again."));
             }
             if !url.contains(':') {
                 return Err(invalid("Enter a full link, like https://example.com."));
             }
         }
         Action::App { id, .. } => {
-            if id.is_empty() || id.len() > MAX_NAME {
-                return Err(invalid("Choose an app for the button to use."));
+            if id.is_empty() {
+                return Err(invalid("Choose an app for this button."));
+            }
+            if id.len() > MAX_NAME {
+                return Err(invalid("The app name is too long. Choose another app."));
             }
         }
         Action::Shortcut { name } => {
-            if name.is_empty() {
+            if name.trim().is_empty() {
                 return Err(invalid("Enter the name of an automation configured in WinPalm on the PC."));
             }
             if name.len() > MAX_NAME {
@@ -357,8 +380,14 @@ impl Default for Deck {
         Deck {
             version: DECK_VERSION,
             pages: vec![
-                DeckPage { id: "essentials".into(), name: "Essentials".into(), columns: 4, tiles: essentials },
-                DeckPage { id: "apps".into(), name: "Apps".into(), columns: 4, tiles: apps },
+                DeckPage {
+                    id: "essentials".into(),
+                    name: "Essentials".into(),
+                    columns: 4,
+                    app_id: None,
+                    tiles: essentials,
+                },
+                DeckPage { id: "apps".into(), name: "Apps".into(), columns: 4, app_id: None, tiles: apps },
             ],
         }
     }

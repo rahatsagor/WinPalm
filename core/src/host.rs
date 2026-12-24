@@ -1,6 +1,6 @@
 //! The [`CoreHost`] object the Windows host owns, and state shared by server tasks.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
@@ -12,12 +12,12 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::api::{
     ApprovalRequest, ConnectedDevice, DeckPageSummary, HostConfig, HostDelegate, HostError, HostEvent, LinkHost,
-    PairingInfo, VoiceUpdate,
+    PairingInfo, RemovalIssue, VoiceUpdate,
 };
 use crate::auth::{self, Pairing, TrustStore, TrustedDevice};
 use crate::deck::{Deck, MAX_DECK_FILE_BYTES};
 use crate::input::{Command, InputEngine, Interrupts, LayoutMap, Notice, SessionId, Tuning};
-use crate::prefs::DeviceSettings;
+use crate::prefs::{DeviceSettings, SavedSettings, SettingsError};
 use crate::protocol::{Features, KeyboardLayout, NoticeLevel, ServerMessage, VolumeState};
 use crate::{server, store, tls};
 
@@ -47,6 +47,7 @@ pub(crate) const STOPPED_SHARING: &str = "The PC stopped sharing.";
 pub(crate) struct LiveSession {
     pub info: ConnectedDevice,
     pub display_epoch: u64,
+    pub follows_active_app: bool,
     /// Authorizes HTTP requests (app icons) made on behalf of this session.
     pub key: String,
     pub tx: mpsc::UnboundedSender<Outgoing>,
@@ -64,6 +65,7 @@ pub(crate) struct State {
     pub deck_revision: u64,
     pub layout: Option<KeyboardLayout>,
     pub volume: Option<VolumeState>,
+    pub active_app: Option<String>,
     pub paused: bool,
     pub caps_lock: bool,
     pub sessions: HashMap<SessionId, LiveSession>,
@@ -81,7 +83,7 @@ pub(crate) struct Voices {
 
 pub(crate) struct Shared {
     pub displays: crate::display::DisplayHub,
-    pub config: RwLock<HostConfig>,
+    pub config: RwLock<Arc<HostConfig>>,
     pub delegate: Arc<dyn HostDelegate>,
     pub engine: Mutex<Sender<Command>>,
     pub interrupts: Arc<Interrupts>,
@@ -97,6 +99,13 @@ pub(crate) struct Shared {
     /// Open connections per address; see `server::ConnectionSlot`.
     pub connections: Mutex<HashMap<IpAddr, usize>>,
     pub settings: Mutex<DeviceSettings>,
+    /// Disk writes serialize independently of the settings read lock.
+    settings_write: Mutex<()>,
+    /// Files of removed devices that couldn't be deleted yet. Changed only
+    /// while holding `settings_write`.
+    leftovers: Mutex<HashSet<PathBuf>>,
+    /// What the PC was last told about unfinished removals.
+    removal_issue: Mutex<Option<RemovalIssue>>,
     pub voices: Mutex<Voices>,
     pub voice_epoch: AtomicU64,
     state: Mutex<State>,
@@ -110,6 +119,10 @@ pub(crate) struct Shared {
     pub housekeeping_wake: tokio::sync::Notify,
 }
 
+/// Shown on the PC when the paired devices couldn't be loaded.
+const DEVICES_UNREADABLE: &str =
+    "WinPalm couldn’t read its list of paired devices. Your files are preserved. Check Devices before pairing again.";
+
 impl Shared {
     pub(crate) fn new(
         config: HostConfig,
@@ -118,17 +131,17 @@ impl Shared {
         permission: Box<dyn Fn() -> bool + Send + Sync>,
     ) -> Self {
         let dir = data_dir(&config);
-        let trust = TrustStore::load(dir.as_ref().map(|d| d.join("devices.json")));
+        let mut trust = TrustStore::load(dir.as_ref().map(|d| d.join("devices.json")));
         let mut settings = DeviceSettings::load(dir.as_ref().map(|d| d.join("settings")));
         // A device list that couldn't be read must not take every device's
-        // settings with it.
-        if trust.intact() {
-            settings.retain(&trust.devices().into_iter().map(|d| d.id).collect::<Vec<_>>());
-        }
+        // settings with it, on this launch or a later one. Pairing a device
+        // again brings its settings back.
+        let stale = trust.keep_settings(settings.ids()).map(|keep| settings.retain(&keep)).unwrap_or_default();
+        let leftovers = stale.into_iter().filter(|path| !delete(path)).collect();
         let deck = dir.as_ref().and_then(|d| load_deck(&d.join("deck.json"))).unwrap_or_default();
         Self {
             displays: crate::display::DisplayHub::default(),
-            config: RwLock::new(config),
+            config: RwLock::new(Arc::new(config)),
             delegate,
             engine: Mutex::new(engine.sender()),
             interrupts: engine.interrupts(),
@@ -138,6 +151,9 @@ impl Shared {
             trust_written: Mutex::new(0),
             connections: Mutex::new(HashMap::new()),
             settings: Mutex::new(settings),
+            settings_write: Mutex::new(()),
+            leftovers: Mutex::new(leftovers),
+            removal_issue: Mutex::new(None),
             voices: Mutex::new(Voices::default()),
             voice_epoch: AtomicU64::new(0),
             state: Mutex::new(State {
@@ -147,6 +163,7 @@ impl Shared {
                 deck_revision: 0,
                 layout: None,
                 volume: None,
+                active_app: None,
                 paused: false,
                 caps_lock: false,
                 sessions: HashMap::new(),
@@ -166,8 +183,18 @@ impl Shared {
         self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    pub fn config(&self) -> HostConfig {
+    pub fn config(&self) -> Arc<HostConfig> {
         self.config.read().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    pub fn follow_active_app(&self, session: SessionId, enabled: bool) {
+        let mut state = self.state();
+        let app_id = enabled.then(|| state.active_app.clone());
+        let Some(live) = state.sessions.get_mut(&session) else { return };
+        live.follows_active_app = enabled;
+        if let Some(app_id) = app_id {
+            let _ = live.tx.send(Outgoing::Message(ServerMessage::ActiveApp { app_id }));
+        }
     }
 
     pub fn next_id(&self) -> u64 {
@@ -217,20 +244,101 @@ impl Shared {
         let pending = self.state().trust.pending_save();
         if let Some(save) = pending {
             let revision = save.revision();
-            if !save.write(&self.trust_written) {
+            if save.write(&self.trust_written) {
+                self.state().trust.save_succeeded(revision);
+            } else {
                 // Housekeeping tries again, so a device paired while the disk
-                // was full isn't forgotten when WinPalm next opens.
+                // was full isn't forgotten when WinPalm next opens, and one
+                // removed then doesn't come back.
                 self.state().trust.save_failed(revision);
+            }
+        }
+        self.report_removals();
+    }
+
+    /// Whether [`Shared::retry_unsaved`] has anything to do.
+    pub fn unsaved(&self) -> bool {
+        self.state().trust.unsaved() || !self.leftovers().is_empty()
+    }
+
+    /// Try again to write device changes and delete files that failed before.
+    pub fn retry_unsaved(&self) {
+        self.save_trust();
+        {
+            let _writer = self.settings_write.lock().unwrap_or_else(|p| p.into_inner());
+            let paths = self.leftovers().iter().cloned().collect();
+            self.delete_device_files(paths);
+        }
+        self.report_removals();
+    }
+
+    fn leftovers(&self) -> MutexGuard<'_, HashSet<PathBuf>> {
+        self.leftovers.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Call while holding `settings_write`, so a file being deleted can't be
+    /// one just saved for a device that paired again.
+    fn delete_device_files(&self, paths: Vec<PathBuf>) {
+        for path in paths {
+            if delete(&path) {
+                self.leftovers().remove(&path);
+            } else {
+                self.leftovers().insert(path);
             }
         }
     }
 
-    pub fn trust_unsaved(&self) -> bool {
-        self.state().trust.unsaved()
+    /// Tell the PC when removals start or stop being unfinished.
+    fn report_removals(&self) {
+        // Held while telling, so two reports can't arrive in the wrong order.
+        let mut told = self.removal_issue.lock().unwrap_or_else(|p| p.into_inner());
+        let issue = if self.state().trust.revocation_failed() {
+            Some(RemovalIssue::NotSaved)
+        } else if !self.leftovers().is_empty() {
+            Some(RemovalIssue::FilesLeft)
+        } else {
+            None
+        };
+        if *told != issue {
+            *told = issue;
+            self.emit(HostEvent::RemovalIssueChanged { issue });
+        }
     }
 
     pub fn device_settings(&self) -> MutexGuard<'_, DeviceSettings> {
         self.settings.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub fn save_device_settings(&self, id: &str, saved: SavedSettings) -> Result<bool, SettingsError> {
+        let writer = self.settings_write.lock().unwrap_or_else(|p| p.into_inner());
+        if !self.state().trust.contains(id) {
+            return Ok(false);
+        }
+        let Some(save) = self.device_settings().prepare(id, saved)? else { return Ok(false) };
+        save.write()?;
+        // The device paired again, and this replaced its old file.
+        if let Some(path) = save.path() {
+            self.leftovers().remove(&path);
+        }
+        self.device_settings().commit(save);
+        drop(writer);
+        self.report_removals();
+        Ok(true)
+    }
+
+    /// Delete the settings of `ids`, or of every device along with any list
+    /// that was set aside, which names them.
+    fn remove_device_files(&self, ids: Option<&[String]>) {
+        let damaged = ids.is_none().then(|| self.state().trust.quarantined_file()).flatten();
+        let writer = self.settings_write.lock().unwrap_or_else(|p| p.into_inner());
+        let paths: Vec<_> = {
+            let mut settings = self.device_settings();
+            let ids = ids.map(<[String]>::to_vec).unwrap_or_else(|| settings.ids());
+            ids.iter().filter_map(|id| settings.forget(id)).chain(damaged).collect()
+        };
+        self.delete_device_files(paths);
+        drop(writer);
+        self.report_removals();
     }
 
     pub fn voices(&self) -> MutexGuard<'_, Voices> {
@@ -269,16 +377,37 @@ impl Shared {
         self.interrupts.should_stop(session) || !self.state().sessions.contains_key(&session)
     }
 
-    pub fn features(&self, secure: bool) -> Features {
-        let config = self.config();
+    fn features_with(config: &HostConfig, permission: bool, window_moves: bool, secure: bool) -> Features {
         Features {
             voice: config.voice_available,
             shell: config.allow_shell,
             secure,
-            permission: (self.permission)(),
+            permission,
             display: config.display_enabled,
             display_requests: true,
             display_original: true,
+            display_tap: true,
+            display_touch: true,
+            display_transform: true,
+            window_moves,
+            active_app: true,
+            find_pointer: true,
+        }
+    }
+
+    pub fn features(&self, secure: bool) -> Features {
+        let config = self.config();
+        Self::features_with(&config, (self.permission)(), self.delegate.supports_window_moves(), secure)
+    }
+
+    pub fn send_features(&self) {
+        let config = self.config();
+        let permission = (self.permission)();
+        let window_moves = self.delegate.supports_window_moves();
+        let sessions: Vec<_> = self.state().sessions.values().map(|s| (s.tx.clone(), s.info.secure)).collect();
+        for (tx, secure) in sessions {
+            let features = Self::features_with(&config, permission, window_moves, secure);
+            let _ = tx.send(Outgoing::Message(ServerMessage::Features { features }));
         }
     }
 
@@ -317,6 +446,10 @@ impl Shared {
             self.emit(HostEvent::Notice { message: message.into() });
         }
     }
+}
+
+fn delete(path: &Path) -> bool {
+    store::remove(path).inspect_err(|err| tracing::error!(%err, "could not delete a removed device's file")).is_ok()
 }
 
 fn data_dir(config: &HostConfig) -> Option<PathBuf> {
@@ -628,15 +761,6 @@ impl CoreHost {
         }
     }
 
-    /// Tells every session what it can do now, after a setting or permission changed.
-    fn send_features(&self) {
-        let sessions: Vec<_> = self.shared.state().sessions.values().map(|s| (s.tx.clone(), s.info.secure)).collect();
-        for (tx, secure) in sessions {
-            let features = self.shared.features(secure);
-            let _ = tx.send(Outgoing::Message(ServerMessage::Features { features }));
-        }
-    }
-
     fn close_device(&self, device_id: &str, reason: &str) {
         let sessions: Vec<_> = self
             .shared
@@ -722,11 +846,16 @@ impl CoreHost {
         *running = Some(Running { runtime, shutdown });
         drop(running);
         self.shared.emit(HostEvent::Started { port, preferred_port_taken: taken });
+        if !self.shared.state().trust.intact() {
+            self.shared.emit(HostEvent::Notice { message: DEVICES_UNREADABLE.into() });
+        }
+        self.shared.report_removals();
         Ok(port)
     }
 
     pub fn stop(&self) {
         let Some(running) = self.running().take() else {
+            self.retry_unsaved();
             return;
         };
         self.close_sessions(STOPPED_SHARING, true);
@@ -750,6 +879,8 @@ impl CoreHost {
         for id in approvals {
             self.shared.emit(HostEvent::ApprovalEnded { id });
         }
+        // Housekeeping has stopped, and CmdPalm may be about to quit.
+        self.retry_unsaved();
         self.shared.emit(HostEvent::Stopped);
         self.shared.emit(HostEvent::SessionsChanged);
     }
@@ -760,7 +891,7 @@ impl CoreHost {
 
     pub fn update_config(&self, config: HostConfig) {
         let previous = self.shared.config();
-        *self.shared.config.write().unwrap_or_else(|p| p.into_inner()) = config.clone();
+        *self.shared.config.write().unwrap_or_else(|p| p.into_inner()) = Arc::new(config.clone());
         self.shared.housekeeping_wake.notify_one();
         if previous.allow_shell && !config.allow_shell {
             self.shared.interrupts.cancel_shell();
@@ -782,7 +913,7 @@ impl CoreHost {
             || previous.voice_available != config.voice_available
             || previous.display_enabled != config.display_enabled
         {
-            self.send_features();
+            self.shared.send_features();
         }
         if previous.link_host != config.link_host || previous.host_name != config.host_name {
             if self.is_running() {
@@ -894,19 +1025,44 @@ impl CoreHost {
 
     pub fn forget_device(&self, id: String) {
         let removed = self.shared.state().trust.remove(&id);
-        self.shared.save_trust();
-        self.shared.device_settings().remove(&id);
+        // Before any disk work, which can be slow or fail.
         self.close_device(&id, "This device was removed on the PC. Pair again to reconnect.");
+        self.shared.save_trust();
+        self.shared.remove_device_files(Some(std::slice::from_ref(&id)));
         if removed {
             self.shared.emit(HostEvent::DevicesChanged);
         }
     }
 
+    pub fn removal_issue(&self) -> Option<RemovalIssue> {
+        *self.shared.removal_issue.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Whether [`CoreHost::forget_all_devices`] has anything to delete. That
+    /// can be so with no paired devices, after their list was damaged.
+    pub fn has_device_data(&self) -> bool {
+        let (listed, damaged) = {
+            let state = self.shared.state();
+            let trust = &state.trust;
+            let listed = !trust.devices().is_empty() || !trust.intact() || trust.revocation_failed();
+            (listed, trust.quarantined_file())
+        };
+        listed
+            || !self.shared.device_settings().ids().is_empty()
+            || !self.shared.leftovers().is_empty()
+            || damaged.is_some_and(|path| path.exists())
+    }
+
+    /// Finish removals, and save other device changes, that failed earlier.
+    pub fn retry_unsaved(&self) {
+        self.shared.retry_unsaved();
+    }
+
     pub fn forget_all_devices(&self) {
         self.shared.state().trust.clear();
-        self.shared.save_trust();
-        self.shared.device_settings().retain(&[]);
         self.close_sessions("All devices were removed on the PC. Pair again to reconnect.", false);
+        self.shared.save_trust();
+        self.shared.remove_device_files(None);
         self.shared.emit(HostEvent::DevicesChanged);
     }
 
@@ -1005,6 +1161,18 @@ impl CoreHost {
         self.shared.broadcast(ServerMessage::AppsChanged);
     }
 
+    pub fn set_active_app(&self, id: Option<String>) {
+        let id = id.filter(|id| crate::deck::valid_app_id(id));
+        let mut state = self.shared.state();
+        if state.active_app == id {
+            return;
+        }
+        state.active_app.clone_from(&id);
+        for live in state.sessions.values().filter(|live| live.follows_active_app) {
+            let _ = live.tx.send(Outgoing::Message(ServerMessage::ActiveApp { app_id: id.clone() }));
+        }
+    }
+
     pub fn set_input_timing(&self, repeat_delay_ms: u32, repeat_interval_ms: u32, double_click_ms: u32) {
         let defaults = Tuning::default();
         let ms = |v: u32, lo: u64, hi: u64| Duration::from_millis((v as u64).clamp(lo, hi));
@@ -1016,9 +1184,12 @@ impl CoreHost {
         }));
     }
 
-    /// Accessibility permission was granted or revoked.
+    /// Input permission was granted or revoked (e.g. UAC/elevated window).
     pub fn permission_changed(&self) {
-        self.send_features();
+        if !(self.shared.permission)() {
+            self.shared.displays.interrupt_input(&self.shared);
+        }
+        self.shared.send_features();
     }
 
     /// Only native Windows settings can grant this capability. An unremembered
@@ -1144,6 +1315,15 @@ impl CoreHost {
 
     pub fn display_failed(&self, session: u64, generation: u64, message: String) {
         self.shared.displays.failed(&self.shared, session, generation, &message);
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn set_display_target(&self, session: u64, generation: u64, display_id: Option<u64>) {
+        self.shared.displays.set_target(&self.shared, session, generation, display_id);
+    }
+
+    pub fn can_move_window(&self, session: u64) -> bool {
+        !self.shared.should_stop(session) && (self.shared.permission)()
     }
 
     /// Lock, sleep, or native permission revocation ends viewing without

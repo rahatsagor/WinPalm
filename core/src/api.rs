@@ -1,6 +1,6 @@
 //! Thread-safe desktop host contract; the C ABI is in `ffi`.
 
-use crate::protocol::{AppEntry, AppOp, MediaKey, VoiceState};
+use crate::protocol::{AppEntry, AppOp, DisplayInfo, MediaKey, VoiceState};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -35,6 +35,94 @@ pub struct HostConfig {
     /// don't trigger the firewall prompt or accept network connections.
     #[serde(default)]
     pub loopback_only: bool,
+}
+
+/// Split a string into approximate user-perceived grapheme cluster byte ranges
+/// without pulling in an external crate: handles combining marks, variation
+/// selectors, regional indicator pairs, emoji modifiers, and ZWJ sequences.
+fn grapheme_starts(text: &str) -> Vec<usize> {
+    fn is_combining_or_extend(ch: char) -> bool {
+        let cp = ch as u32;
+        matches!(
+            cp,
+            0x0300..=0x036F
+                | 0x0483..=0x0489
+                | 0x0591..=0x05BD
+                | 0x05BF
+                | 0x05C1..=0x05C2
+                | 0x05C4..=0x05C5
+                | 0x05C7
+                | 0x0610..=0x061A
+                | 0x064B..=0x065F
+                | 0x0670
+                | 0x06D6..=0x06DC
+                | 0x06DF..=0x06E4
+                | 0x06E7..=0x06E8
+                | 0x06EA..=0x06ED
+                | 0x0711
+                | 0x0730..=0x074A
+                | 0x0900..=0x0903
+                | 0x093A..=0x094F
+                | 0x0951..=0x0957
+                | 0x0962..=0x0963
+                | 0x0981..=0x0983
+                | 0x09BC
+                | 0x09BE..=0x09CD
+                | 0x09D7
+                | 0x09E2..=0x09E3
+                | 0x0E31
+                | 0x0E34..=0x0E3A
+                | 0x0E47..=0x0E4E
+                | 0x1AB0..=0x1AFF
+                | 0x1DC0..=0x1DFF
+                | 0x200C..=0x200D
+                | 0x20D0..=0x20FF
+                | 0xFE00..=0xFE0F
+                | 0xFE20..=0xFE2F
+                | 0x1F3FB..=0x1F3FF
+                | 0xE0020..=0xE007F
+                | 0xE0100..=0xE01EF
+        )
+    }
+    fn is_regional(ch: char) -> bool {
+        (0x1F1E6..=0x1F1FF).contains(&(ch as u32))
+    }
+
+    let mut starts = Vec::new();
+    let mut prev: Option<char> = None;
+    let mut ri_run = 0usize;
+    for (idx, ch) in text.char_indices() {
+        let attach = !starts.is_empty()
+            && (prev == Some('\u{200D}') || is_combining_or_extend(ch) || (is_regional(ch) && ri_run % 2 == 1));
+        if !attach {
+            starts.push(idx);
+        }
+        ri_run = if is_regional(ch) { ri_run + 1 } else { 0 };
+        prev = Some(ch);
+    }
+    starts
+}
+
+impl HostConfig {
+    pub(crate) fn home_screen_name(&self) -> Option<String> {
+        const HEAD_LIMIT: usize = 3;
+        const TAIL_LIMIT: usize = 8;
+
+        let name: String = self.computer_name.chars().filter(|c| !c.is_control()).collect();
+        let name = name.trim();
+        if name.is_empty() {
+            return None;
+        }
+        let starts = grapheme_starts(name);
+        if starts.len() <= HEAD_LIMIT + 1 + TAIL_LIMIT {
+            return Some(name.into());
+        }
+
+        // Keep part of the preceding word when names share an ending such as "PC".
+        let head = &name[..starts[HEAD_LIMIT]];
+        let tail = &name[starts[starts.len() - TAIL_LIMIT]..];
+        Some(format!("{}…{}", head.trim_end(), tail.trim_start()))
+    }
 }
 
 /// Which address the pairing link and QR code use.
@@ -84,6 +172,13 @@ pub struct ConnectedDevice {
     pub display_allowed: bool,
 }
 
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowDisplayList {
+    pub displays: Vec<DisplayInfo>,
+    pub current_display_id: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApprovalRequest {
@@ -124,6 +219,7 @@ pub enum HostEvent {
     },
     SessionsChanged,
     DevicesChanged,
+    DeckChanged,
     PairingChanged,
     ApprovalRequested {
         request: ApprovalRequest,
@@ -145,6 +241,16 @@ pub enum HostEvent {
     Notice {
         message: String,
     },
+    RemovalIssueChanged {
+        issue: Option<RemovalIssue>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RemovalIssue {
+    NotSaved,
+    FilesLeft,
 }
 
 /// Actions that need Windows desktop services.
@@ -152,6 +258,7 @@ pub enum HostEvent {
 pub enum NativeCommand {
     MissionControl,
     Launchpad,
+    FindPointer,
     LockScreen,
     SleepDisplay,
     Sleep,
@@ -171,6 +278,16 @@ pub trait HostDelegate: Send + Sync {
     /// Opening an app must wait for its window to activate, and stop waiting
     /// when control for the requesting session is revoked.
     fn app_action(&self, id: String, op: AppOp, session: u64) -> bool;
+    fn supports_window_moves(&self) -> bool {
+        false
+    }
+    fn window_displays(&self, _app_id: Option<String>) -> WindowDisplayList {
+        WindowDisplayList::default()
+    }
+    /// Returns a message if the window could not be moved.
+    fn move_window(&self, _session: u64, _app_id: String, _display_id: String) -> Option<String> {
+        Some("Moving windows is unavailable on this PC.".into())
+    }
     fn open_url(&self, url: String) -> bool;
     fn native(&self, command: NativeCommand) -> bool;
     fn automation_command(&self, name: String) -> Option<String>;
@@ -249,9 +366,6 @@ pub enum DisplayCommand {
         bitrate: u32,
     },
     KeyFrame {
-        generation: u64,
-    },
-    Focus {
         generation: u64,
     },
     Stop {

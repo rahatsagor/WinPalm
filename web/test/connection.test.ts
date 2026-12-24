@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { GestureKind, Op, ScrollPhase } from '../src/lib/protocol'
 
 class FakeSocket {
   static readonly CONNECTING = 0
@@ -111,6 +112,35 @@ describe('reconnecting', () => {
     expect(FakeSocket.all).toHaveLength(2)
   })
 
+  it('does not wait forever on a closing socket with no close event', () => {
+    const socket = connected()
+    socket.close()
+    vi.advanceTimersByTime(2000)
+    expect(conn.state.status).toBe('reconnecting')
+    vi.advanceTimersByTime(1000)
+    expect(last()).not.toBe(socket)
+  })
+
+  it('reports only round trips measured on the current connection', () => {
+    const measure = (socket: FakeSocket, ms: number) => {
+      vi.advanceTimersByTime(2000)
+      const ping = socket.sent.at(-1) as { id: number }
+      vi.advanceTimersByTime(ms)
+      socket.receive({ t: 'pong', id: ping.id })
+    }
+    const first = connected()
+    measure(first, 180)
+    expect(conn.state.latency).toBe(180)
+    first.drop()
+    conn.reconnectSoon()
+    const next = last()
+    next.open()
+    next.receive(welcome)
+    expect(conn.state.latency).toBeNull()
+    measure(next, 5)
+    expect(conn.state.latency).toBe(5)
+  })
+
   it('gives up on a socket that never opens and tries again', () => {
     conn.connect()
     expect(conn.state.status).toBe('connecting')
@@ -146,6 +176,30 @@ describe('reconnecting', () => {
       'Lost the connection to the PC while waiting for approval. Check that this phone is on the same network as the PC, then try again.')
     vi.advanceTimersByTime(30000)
     expect(FakeSocket.all).toHaveLength(1)
+  })
+})
+
+describe('Home Screen title', () => {
+  it('uses the short label after connection and while launching offline', async () => {
+    const { lastHost } = await import('../src/lib/device')
+    const name = "Rahat's Desktop Workstation"
+    conn.connect()
+    last().open()
+    last().receive({ ...welcome, host: { ...welcome.host, name, homeScreenName: 'Rah…station' } })
+    expect(conn.state.hostName).toBe(name)
+    expect(document.title).toBe('Rah…station · WinPalm')
+
+    document.title = 'WinPalm'
+    lastHost.restoreTitle()
+    expect(document.title).toBe('Rah…station · WinPalm')
+
+    conn.disconnect(true)
+    expect(document.title).toBe('WinPalm')
+  })
+
+  it('puts the full PC name first when an older host omits the label', () => {
+    connected()
+    expect(document.title).toBe('PC · WinPalm')
   })
 })
 
@@ -199,13 +253,33 @@ describe('pairing on a slow network', () => {
 })
 
 describe('bye', () => {
-  it('reconnects on its own when the PC restarts its server', () => {
+  it('stops accepting input and retries on a restart notice, even if the close handshake stalls', async () => {
     const first = connected()
+    const pending = conn.runAction({ kind: 'system', name: 'missionControl' })
     first.receive({ t: 'bye', reason: 'The PC stopped sharing.', reconnect: true })
-    first.drop()
     expect(conn.state.status).toBe('reconnecting')
-    vi.advanceTimersByTime(1000)
+    expect(conn.send({ t: 'button', op: 'click', button: 'left' })).toBe(false)
+    await expect(pending).resolves.toMatchObject({ ok: false })
+    vi.advanceTimersByTime(500)
     expect(FakeSocket.all).toHaveLength(2)
+    last().open()
+    last().receive(welcome)
+    first.drop()
+    vi.advanceTimersByTime(1000)
+    expect(conn.state.status).toBe('connected')
+    expect(FakeSocket.all).toHaveLength(2)
+  })
+
+  it('does not replay a one-time pairing code on a restart', () => {
+    localStorage.clear()
+    conn.connect({ method: 'pair', code: 'abc' })
+    last().open()
+    last().receive(welcome)
+    last().receive({ t: 'bye', reason: 'Restarting.', reconnect: true })
+    vi.advanceTimersByTime(10_000)
+    expect(conn.state.status).toBe('idle')
+    expect(conn.state.byeReason).toBe('Restarting.')
+    expect(FakeSocket.all).toHaveLength(1)
   })
 
   it('stays disconnected when the PC disconnects this device', () => {
@@ -359,5 +433,81 @@ describe('sending', () => {
     expect(socket.sent).toMatchObject([{ t: 'hello' }])
     socket.receive(welcome)
     expect(conn.send({ t: 'key', code: 0, down: true })).toBe(true)
+  })
+})
+
+describe('pointer traffic', () => {
+  function moves(socket: FakeSocket) {
+    return socket.sent.filter((msg): msg is ArrayBuffer => msg instanceof ArrayBuffer)
+      .map(bytes => new DataView(bytes))
+      .filter(view => view.getUint8(0) === Op.Move)
+      .map(view => [view.getFloat32(1, true), view.getFloat32(5, true)])
+  }
+
+  it('coalesces motion during a short backlog, even when a viewer renews its lease', async () => {
+    const socket = connected()
+    socket.bufferedAmount = 4096
+    conn.pointer.move(4, -6)
+    await vi.advanceTimersByTimeAsync(15)
+    conn.pointer.move(5, 9)
+    conn.send({ t: 'displayAlive', id: 3 })
+    expect(moves(socket)).toEqual([])
+    socket.bufferedAmount = 0
+    await vi.advanceTimersByTimeAsync(30)
+    expect(moves(socket)).toEqual([[9, 3]])
+  })
+
+  it('sends fresh movement before a click or release even when the socket is busy', () => {
+    const socket = connected()
+    socket.bufferedAmount = 4096
+    conn.pointer.move(10, 2)
+    conn.send({ t: 'button', op: 'click', button: 'left' })
+    conn.pointer.move(-10, -2)
+    conn.send({ t: 'button', op: 'up', button: 'left' })
+    expect(moves(socket)).toEqual([[10, 2], [-10, -2]])
+    expect(socket.sent.slice(-4)).toMatchObject([
+      expect.any(ArrayBuffer), { op: 'click' }, expect.any(ArrayBuffer), { op: 'up' },
+    ])
+  })
+
+  it('does not replay delayed motion, scroll or zoom after a stall, but still sends the lifts', async () => {
+    const socket = connected()
+    socket.bufferedAmount = 128 * 1024
+    conn.pointer.move(180, 60)
+    conn.pointer.scroll(ScrollPhase.Changed, 0, 55)
+    conn.pointer.gesture(GestureKind.Zoom, ScrollPhase.Changed, 0.7)
+    await vi.advanceTimersByTimeAsync(500)
+    conn.pointer.scroll(ScrollPhase.Ended, 0, 0)
+    conn.pointer.fling(0, 1200)
+    conn.pointer.gesture(GestureKind.Zoom, ScrollPhase.Cancelled, 0)
+    socket.bufferedAmount = 0
+    await vi.advanceTimersByTimeAsync(50)
+    const frames = socket.sent.filter((msg): msg is ArrayBuffer => msg instanceof ArrayBuffer).map(bytes => new Uint8Array(bytes))
+    expect(frames.map(frame => frame[0])).toEqual([Op.Scroll, Op.Gesture])
+    expect(frames[0]![1]).toBe(ScrollPhase.Ended)
+    expect(frames[1]![1]).toBe(GestureKind.Zoom)
+    expect(frames[1]![2]).toBe(ScrollPhase.Cancelled)
+  })
+
+  it('discards unsent moves across reconnect, pause and release', async () => {
+    connected().drop()
+    conn.reconnectSoon()
+    const socket = last()
+    conn.pointer.move(99, 0)
+    await vi.advanceTimersByTimeAsync(25)
+    socket.open()
+    conn.pointer.move(88, 0)
+    socket.receive(welcome)
+    conn.send({ t: 'tap', code: 0 })
+    conn.pointer.move(77, 0)
+    socket.receive({ t: 'paused', paused: true })
+    conn.pointer.move(66, 0)
+    socket.receive({ t: 'paused', paused: false })
+    await vi.advanceTimersByTimeAsync(25)
+    conn.pointer.move(55, 0)
+    conn.send({ t: 'release' })
+    conn.pointer.move(2, 3)
+    await vi.advanceTimersByTimeAsync(25)
+    expect(moves(socket)).toEqual([[2, 3]])
   })
 })

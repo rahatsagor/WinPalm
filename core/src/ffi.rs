@@ -45,6 +45,31 @@ impl HostDelegate for Desktop {
     fn app_action(&self, id: String, op: AppOp, session: u64) -> bool {
         self.call("appAction", json!({"id":id,"op":op,"session":session})).unwrap_or(false)
     }
+    fn supports_window_moves(&self) -> bool {
+        self.call("supportsWindowMoves", Value::Null).unwrap_or(false)
+    }
+    fn window_displays(&self, app_id: Option<String>) -> WindowDisplayList {
+        self.call("windowDisplays", json!({"appId":app_id})).unwrap_or_default()
+    }
+    fn move_window(&self, session: u64, app_id: String, display_id: String) -> Option<String> {
+        let Some(result): Option<Value> =
+            self.call("moveWindow", json!({"session":session,"appId":app_id,"displayId":display_id}))
+        else {
+            return Some("Windows couldn't move this window.".into());
+        };
+        if result.get("ok").and_then(Value::as_bool) == Some(true) {
+            None
+        } else {
+            Some(
+                result
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Windows couldn't move this window.")
+                    .to_string(),
+            )
+        }
+    }
     fn open_url(&self, url: String) -> bool {
         self.call("openUrl", json!(url)).unwrap_or(false)
     }
@@ -136,6 +161,11 @@ fn dispatch(request: Value) -> Result<Value, String> {
     let text = |key: &str| request[key].as_str().unwrap_or_default().to_string();
     let id = || request["id"].as_u64().unwrap_or_default();
     match op {
+        "activeApp" => {
+            host.set_active_app(request["appId"].as_str().map(str::to_string));
+            Ok(Value::Null)
+        }
+        "canMoveWindow" => Ok(json!(host.can_move_window(id()))),
         "actionAllowed" => Ok(json!(!host.is_paused() && host.connected_devices().iter().any(|d| d.session == id()))),
         "scanCodes" => Ok(json!(
             (0..=255)
@@ -149,7 +179,7 @@ fn dispatch(request: Value) -> Result<Value, String> {
             Ok(Value::Null)
         }
         "status" => Ok(
-            json!({"running":host.is_running(),"paused":host.is_paused(),"pairing":host.pairing_info(),"connected":host.connected_devices(),"trusted":host.trusted_devices(),"trustStoreIntact":host.trust_store_intact()}),
+            json!({"running":host.is_running(),"paused":host.is_paused(),"pairing":host.pairing_info(),"connected":host.connected_devices(),"trusted":host.trusted_devices(),"trustStoreIntact":host.trust_store_intact(),"hasDeviceData":host.has_device_data(),"removalIssue":host.removal_issue()}),
         ),
         "config" => {
             host.update_config(serde_json::from_value(request["config"].clone()).map_err(|_| "Invalid configuration")?);
@@ -169,6 +199,10 @@ fn dispatch(request: Value) -> Result<Value, String> {
         }
         "forget" => {
             host.forget_device(text("deviceId"));
+            Ok(Value::Null)
+        }
+        "retryRemovals" => {
+            host.retry_unsaved();
             Ok(Value::Null)
         }
         "forgetAll" => {

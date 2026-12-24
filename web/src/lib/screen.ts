@@ -3,7 +3,7 @@
 import { computed, reactive, watch } from 'vue'
 import { onMessage, send, state as connection } from './connection'
 import { releaseAll } from './input'
-import type { DisplayInfo, DisplayQuality } from './protocol'
+import type { DisplayInfo, DisplayQuality, DisplayTouchOp, TransformPhase } from './protocol'
 import { settings } from './settings'
 import { ScreenImageAssembler, ScreenImageRenderer } from './screenImages'
 
@@ -42,7 +42,6 @@ let heartbeat: ReturnType<typeof setInterval> | undefined
 let timeout: ReturnType<typeof setTimeout> | undefined
 let listTimeout: ReturnType<typeof setTimeout> | undefined
 let disconnected: ReturnType<typeof setTimeout> | undefined
-let cancelGathering: (() => void) | undefined
 let accessId: number | null = null
 let accessTimeout: ReturnType<typeof setTimeout> | undefined
 let approvalRefresh: ReturnType<typeof setTimeout> | undefined
@@ -78,8 +77,6 @@ const canView = () => visible() && connection.status === 'connected' && !connect
 function closeStream(notify = true) {
   const wasViewing = streamId !== null || peer !== null
   generation++
-  cancelGathering?.()
-  cancelGathering = undefined
   clearInterval(heartbeat)
   clearTimeout(timeout)
   clearTimeout(disconnected)
@@ -113,9 +110,10 @@ function closeStream(notify = true) {
 
 export function stopViewing(message = '', notify = true) {
   const wasViewing = closeStream(notify)
-  if (wasViewing || screen.active) releaseAll()
+  if (wasViewing) releaseAll()
   screen.status = screen.displays.length ? 'ready' : 'idle'
   screen.message = message
+  return wasViewing
 }
 
 function fail(message: string) {
@@ -154,22 +152,6 @@ export function refreshDisplays() {
     listId = null
     if (streamId === null) fail('The PC did not answer. Check its connection, then refresh the display list.')
   }, 8_000)
-}
-
-function gathered(current: RTCPeerConnection): Promise<void> {
-  if (current.iceGatheringState === 'complete') return Promise.resolve()
-  return new Promise(resolve => {
-    const timer = setTimeout(finish, 2_000)
-    function finish() {
-      clearTimeout(timer)
-      current.removeEventListener('icegatheringstatechange', changed)
-      if (cancelGathering === finish) cancelGathering = undefined
-      resolve()
-    }
-    function changed() { if (current.iceGatheringState === 'complete') finish() }
-    cancelGathering = finish
-    current.addEventListener('icegatheringstatechange', changed)
-  })
 }
 
 export async function playViewing() {
@@ -219,7 +201,7 @@ export async function startViewing() {
       renderer = new ScreenImageRenderer(picture!, () => {
         clearTimeout(timeout)
         screen.status = 'live'
-        screen.message = ''
+        if (disconnected === undefined) screen.message = ''
       }, fail)
       data.onmessage = event => {
         if (current !== generation || !canView()) return
@@ -250,7 +232,7 @@ export async function startViewing() {
           if (current !== generation || !canView()) return
           clearTimeout(timeout)
           screen.status = 'live'
-          screen.message = ''
+          if (disconnected === undefined) screen.message = ''
           screen.needsPlay = false
         }
         void playViewing()
@@ -258,22 +240,29 @@ export async function startViewing() {
     }
     rtc.onconnectionstatechange = () => {
       if (current !== generation) return
-      clearTimeout(disconnected)
       if (rtc.connectionState === 'failed' || rtc.connectionState === 'closed') {
         fail('The video connection ended. Check your Wi-Fi or VPN, then start viewing again.')
       } else if (rtc.connectionState === 'disconnected') {
+        if (disconnected !== undefined) return
         screen.message = 'Video connection interrupted…'
         disconnected = setTimeout(() => {
           if (current === generation) fail('The video connection was lost. Start viewing again when your network is ready.')
         }, 5_000)
-      } else if (rtc.connectionState === 'connected') screen.message = ''
+      } else if (rtc.connectionState === 'connected') {
+        clearTimeout(disconnected)
+        disconnected = undefined
+        screen.message = ''
+      }
     }
     timeout = setTimeout(() => {
       if (current === generation) fail('Video did not start. Check Allow screen mirroring on the PC and that your network allows a direct video connection.')
     }, 17_000)
-    await rtc.setLocalDescription(await rtc.createOffer())
-    await gathered(rtc)
+    const offer = await rtc.createOffer()
     if (current !== generation || !canView()) return
+    await rtc.setLocalDescription(offer)
+    if (current !== generation || !canView()) return
+    // The PC is ICE Lite. Its answer supplies the destinations and it learns
+    // our address from browser connectivity checks as interfaces come online.
     const sdp = rtc.localDescription?.sdp
     if (!sdp || !send({ t: 'displayStart', id, displayId: settings.displayId, quality: settings.displayQuality, sdp, ...(screen.original ? { patches: true } : {}) })) {
       fail('The PC is not connected.')
@@ -281,7 +270,8 @@ export async function startViewing() {
     }
     send({ t: 'displayAlive', id })
     heartbeat = setInterval(() => {
-      if (current !== generation || !canView()) { stopViewing(); return }
+      if (current !== generation) return
+      if (!canView()) { stopViewing(); return }
       send({ t: 'displayAlive', id })
     }, 1_000)
   } catch {
@@ -289,8 +279,31 @@ export async function startViewing() {
   }
 }
 
+function interactiveStream() {
+  return screen.status === 'live' && canView() && !screen.message && disconnected === undefined && connection.features.permission ? streamId : null
+}
+
 export function focusDisplay() {
-  if (streamId !== null && screen.status === 'live' && connection.features.permission) send({ t: 'displayFocus', id: streamId })
+  const id = interactiveStream()
+  if (id !== null) send({ t: 'displayFocus', id })
+}
+
+export function tapDisplay(x: number, y: number) {
+  const id = interactiveStream()
+  return id !== null && !!connection.features.displayTap && send({ t: 'displayTap', id, x, y })
+}
+
+export function touchDisplay(op: DisplayTouchOp, x: number, y: number) {
+  if (op === 'smartZoom' && !connection.features.displayTransform) return false
+  // An interruption or lost capability blocks new input but must still let a drag release.
+  const id = op === 'cancel' ? streamId : connection.features.displayTouch ? interactiveStream() : null
+  return id !== null && send({ t: 'displayTouch', id, op, x, y })
+}
+
+export function transformDisplay(phase: TransformPhase, point: { x: number; y: number }, scale: number, rotation: number) {
+  const id = interactiveStream()
+  return id !== null && !!connection.features.displayTransform && !!connection.features.displayTouch
+    && send({ t: 'displayTransform', id, phase, ...point, scale, rotation })
 }
 
 export function activateScreen(element: HTMLVideoElement, image?: HTMLCanvasElement) {
@@ -302,12 +315,13 @@ export function activateScreen(element: HTMLVideoElement, image?: HTMLCanvasElem
 }
 
 export function deactivateScreen() {
+  if (!screen.active) return
   screen.active = false
   listId = null
   clearTimeout(listTimeout)
   cancelAccessRequest()
-  stopViewing()
-  releaseAll()
+  // The embedded keyboard and trackpad also work before a stream starts.
+  if (!stopViewing()) releaseAll()
   video = null
   picture = null
 }

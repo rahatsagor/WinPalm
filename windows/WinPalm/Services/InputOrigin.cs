@@ -12,10 +12,15 @@ internal static class InputOrigin
   [DllImport("user32.dll")] private static extern nint GetMessageExtraInfo();
   // Replaced in tests.
   internal static Func<nint> CurrentExtraInfo = () => OperatingSystem.IsWindows() ? GetMessageExtraInfo() : 0;
-  internal static bool IsFromWinPalm(nint extraInfo) => extraInfo == (nint)Marker;
+  internal static bool IsFromWinPalm(nint extraInfo) => InputOriginPolicy.IsFromWinPalm((nuint)extraInfo, (ulong)Marker);
   /// Only valid while the window is handling the click or key message.
-  internal static bool CurrentIsFromWinPalm => IsFromWinPalm(CurrentExtraInfo());
+  private static bool lastRemote;
+  internal static void Observe(int message)
+  {
+    if (InputOriginPolicy.TracksInputMessage(message)) lastRemote = IsFromWinPalm(CurrentExtraInfo());
+  }
+  internal static bool CurrentIsFromWinPalm => lastRemote || IsFromWinPalm(CurrentExtraInfo());
   /// Whether the input being handled may turn something on, given whether the
   /// owner lets paired devices approve requests.
-  internal static bool MayGrant(bool devicesMayApprove) => devicesMayApprove || !CurrentIsFromWinPalm;
+  internal static bool MayGrant(bool devicesMayApprove) => InputOriginPolicy.MayGrant(devicesMayApprove, CurrentIsFromWinPalm);
 }
