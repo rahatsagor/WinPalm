@@ -342,9 +342,21 @@ fn combos_from_the_wire_reach_the_engine_and_release_on_disconnect() {
         send(&mut ws, json!({"t": "button", "button": "left", "op": "click"})).await;
         send(&mut ws, json!({"t": "ping", "id": 1})).await;
         recv_kind(&mut ws, "pong").await;
+        // Pong confirms the session queued the click. Disconnect deliberately
+        // cancels queued input, so let the engine process it before closing.
+        f.shared.finish_engine();
+        assert!(f.recorder.0.lock().unwrap().iter().any(|e| matches!(e, Synth::Button { down: false, .. })));
         drop(ws);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !f.recorder.0.lock().unwrap().iter().any(
+                |e| matches!(e, Synth::Flags { code, flags } if *code == KEY_COMMAND && flags & flags::COMMAND == 0),
+            ) {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .expect("disconnect must release the held modifier");
     });
-    std::thread::sleep(Duration::from_millis(300));
     let events = f.recorder.take();
     let q_down =
         events.iter().find(|e| matches!(e, Synth::Key { code, down: true, .. } if *code == KEY_Q)).expect("Q pressed");
