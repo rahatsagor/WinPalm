@@ -25,13 +25,13 @@ Screen mirroring, trackpad, keyboard, shortcut deck and voice typing, together i
 [![Windows x64 and ARM64](https://img.shields.io/badge/Windows-x64%20%2B%20ARM64-1f1f1f?style=flat-square)](#requirements)
 [![AGPL-3.0 License](https://img.shields.io/badge/license-AGPL--3.0-1f1f1f?style=flat-square)](LICENSE)
 
-[Guides](https://winpalm.rsapplication.com/guides/) · [Using a Mac? Meet CmdPalm](#using-a-mac-meet-cmdpalm)
+[What’s new in 1.2](https://winpalm.rsapplication.com/docs/whats-new/) · [Guides](https://winpalm.rsapplication.com/guides/) · [Using a Mac? Meet CmdPalm](#using-a-mac-meet-cmdpalm)
 
 <br />
 
-<a href="https://winpalm.rsapplication.com"><img src="docs/media/hero.webp" width="800" alt="WinPalm mirrors a Windows screen to a phone with trackpad and keyboard controls, shortcut Deck and voice typing" /></a>
+<a href="https://winpalm.rsapplication.com"><img src="docs/media/hero.webp?v=b573f5e" width="800" alt="Control Windows by touch, pin a preview, find the pointer, switch Deck pages, move a window and dictate from Trackpad" /></a>
 
-<sub><a href="https://winpalm.rsapplication.com/#film">▶ Watch the 101-second launch film</a> · <a href="https://winpalm.rsapplication.com">Try the interactive demo</a></sub>
+<sub><a href="https://winpalm.rsapplication.com/#film">▶ Watch the WinPalm 1.2 film (1:41)</a> · <a href="https://winpalm.rsapplication.com">Try the interactive demo</a></sub>
 
 </div>
 
@@ -76,6 +76,24 @@ New Home Screen shortcuts use a short version of the PC's name so you can tell y
 Tap, scroll, drag and pinch directly on the mirrored display. Rotate the picture on your phone, switch to **View only**, or pin a live preview while using another tab. Closing the pinned preview stops sharing.
 
 Use **Find My Pointer**, dictate from Trackpad, customize Quick Actions and let Deck follow the active app. From Apps, move a window to another monitor without starting screen mirroring. See the [changelog](CHANGELOG.md) for the full release notes.
+
+<table>
+<tr>
+<td width="33%" align="center"><strong>Quick Actions</strong></td>
+<td width="33%" align="center"><strong>Simple typing</strong></td>
+<td width="33%" align="center"><strong>Deck starters</strong></td>
+</tr>
+<tr>
+<td align="center"><img src="docs/media/ui-trackpad.webp?v=b5c21d1" width="250" alt="Trackpad with a row of shortcuts, Find My Pointer and the dictation microphone" /></td>
+<td align="center"><img src="docs/media/ui-simple.webp?v=b5c21d1" width="250" alt="Simple typing layout with more space above the text field" /></td>
+<td align="center"><img src="docs/media/ui-starters.webp?v=b5c21d1" width="250" alt="Starter pages for PowerPoint and VS Code in the Deck editor" /></td>
+</tr>
+<tr>
+<td align="center"><a href="https://winpalm.rsapplication.com/docs/trackpad-and-gestures/">Choose up to five shortcuts</a></td>
+<td align="center"><a href="https://winpalm.rsapplication.com/docs/keyboard-and-typing/">Make room for the trackpad</a></td>
+<td align="center"><a href="https://winpalm.rsapplication.com/docs/deck/">Link a page to an app</a></td>
+</tr>
+</table>
 
 ### Windows download and installation warnings
 
@@ -137,7 +155,7 @@ If you used a private development preview, quit it and install the latest public
 
 ## See your PC. Stay where you are.
 
-<a href="https://winpalm.rsapplication.com/guides/windows-screen-on-phone/"><img src="docs/media/display.webp" width="800" alt="WinPalm mirrors a Windows monitor to a phone with trackpad, keyboard, zoom and fullscreen controls" /></a>
+<a href="https://winpalm.rsapplication.com/guides/windows-screen-on-phone/"><img src="docs/media/display.webp?v=b573f5e" width="800" alt="Drag a Notepad window in fullscreen, then move a pinned preview across Trackpad" /></a>
 
 Use your phone as both a controller and a window into your PC. **Screen mirroring** in the **Display**
 tab brings a selected Windows monitor to your phone, on its own, above the
@@ -152,12 +170,34 @@ wide monitor to fit an upright phone (tap the angle to return upright; **Fit**
 keeps the turn). Choose between smooth motion, lower bandwidth, sharper text, or
 lossless HD text.
 
+<p align="center">
+  <img src="docs/media/ui-fullscreen.webp?v=b5c21d1" width="720" alt="Fullscreen Display in landscape showing Touch on, rotation, Pointer here, zoom and Exit" />
+</p>
+
 **Pin a live preview** to keep watching while using other WinPalm tabs. Drag
 the picture or tap its grip to switch corners, tap the picture to return to
 Display, go fullscreen and **Exit** back to the same tab, or stop viewing from
 the card.
 
-Screen mirroring is optional and separately permissioned. Enable **Allow screen
+<table>
+<tr>
+<td width="33%" align="center"><strong>Pin the preview</strong></td>
+<td width="33%" align="center"><strong>Choose how to tap</strong></td>
+<td width="33%" align="center"><strong>Move a window</strong></td>
+</tr>
+<tr>
+<td align="center"><img src="docs/media/ui-display-pinned.webp?v=b5c21d1" width="250" alt="A floating Windows desktop preview over Trackpad with a move handle and close button" /></td>
+<td align="center"><img src="docs/media/ui-settings-display.webp?v=b5c21d1" width="250" alt="Separate switches for Fullscreen touch and Tap display to click" /></td>
+<td align="center"><img src="docs/media/ui-app-actions.webp?v=b5c21d1" width="250" alt="Running app menu with Move window to display" /></td>
+</tr>
+<tr>
+<td align="center">Keep your PC in view on another tab.</td>
+<td align="center">Set fullscreen and preview taps separately.</td>
+<td align="center">Hold a running app in Apps to move it without sharing the screen.</td>
+</tr>
+</table>
+
+Screen mirroring needs separate permission. Enable **Allow screen
 mirroring** in WinPalm's **Settings → General**, then grant access to your phone
 in **Settings → Devices**. You can also ask for approval on the PC from the
 phone; approval uses the PC's own input unless **Let paired devices approve
@@ -189,7 +229,7 @@ monitor or an extended desktop.
 <tr>
 <td width="50%" valign="top">
 
-<img src="docs/media/trackpad.webp" width="100%" alt="WinPalm phone trackpad with an illustrated Windows scrolling response" />
+<img src="docs/media/trackpad.webp?v=b573f5e" width="100%" alt="Scroll with Trackpad, use Quick Actions and highlight the cursor with Find My Pointer" />
 
 #### Trackpad
 Tap to click, right-click, drag, drag lock and three-finger drag. Scroll with two fingers, momentum or a one-thumb strip. Pinch to zoom and assign your own finger gestures. Tap the **Find My Pointer** crosshair to highlight the Windows cursor without moving it, or enable **Quick Actions** in **Settings → Trackpad** for up to five per-device shortcuts above the pad.
@@ -197,7 +237,7 @@ Tap to click, right-click, drag, drag lock and three-finger drag. Scroll with tw
 </td>
 <td width="50%" valign="top">
 
-<img src="docs/media/keyboard.webp" width="100%" alt="WinPalm Windows keyboard and illustrated PC typing" />
+<img src="docs/media/keyboard.webp?v=b573f5e" width="100%" alt="Type on the Windows keyboard and use Simple typing layout for more trackpad space" />
 
 #### Keyboard
 Your PC's active layout, left and right modifiers, function and media keys, Unicode typing and clipboard paste with restoration. A sideways keyboard fills an upright phone. Tap Win to open Start, or hold Ctrl while another finger presses a letter. Enable **Simple typing layout** for extra trackpad space; Live typing resets after tab switches, clicks or display taps, and Display keeps unsent drafts across tabs (including pinned previews) and reconnects.
@@ -207,7 +247,7 @@ Your PC's active layout, left and right modifiers, function and media keys, Unic
 <tr>
 <td valign="top">
 
-<img src="docs/media/custom.webp" width="100%" alt="A custom WinPalm keyboard for gaming" />
+<img src="docs/media/custom.webp?v=b573f5e" width="100%" alt="Custom keyboard with game controls mapped to Windows keys" />
 
 #### Custom keyboards
 Build the controls you need for games, presentations and editing. Hold several keys at once; each stays pressed while you touch it. Edit the layout and drag tabs to reorder your keyboards.
@@ -215,7 +255,7 @@ Build the controls you need for games, presentations and editing. Hold several k
 </td>
 <td valign="top">
 
-<img src="docs/media/deck.webp" width="100%" alt="WinPalm shortcut Deck with illustrated Windows actions" />
+<img src="docs/media/deck.webp?v=b573f5e" width="100%" alt="Choose a PowerPoint or VS Code starter, follow the active app and pin a Deck page" />
 
 #### Shortcut Deck
 A button grid for shortcuts, snippets, apps, websites, clicks and multi-step actions. Resize buttons, reorder pages, undo or redo confirmed edits, and import or export from the PC. Link pages to Windows apps with **Follow active app**, pin a page to hold it in view, or add starter pages for PowerPoint and VS Code. Failed saves keep your draft, and conflicting saves ask you to review newer changes. Sequences wait for opened apps to become active. PowerShell actions are available when you enable them.
@@ -225,7 +265,7 @@ A button grid for shortcuts, snippets, apps, websites, clicks and multi-step act
 <tr>
 <td valign="top">
 
-<img src="docs/media/apps-media.webp" width="100%" alt="WinPalm apps and media controls with illustrated PC responses" />
+<img src="docs/media/apps-media.webp?v=b573f5e" width="100%" alt="Move a browser window between monitors, then control playback and volume" />
 
 #### Apps and media
 Find Start Menu, Store and portable apps. Launch, switch, minimize and request a graceful close, or hold an open app to **Move window to display** across extended monitors (works without screen mirroring). Control playback, volume (with percentage display and mute cancellation), mute and supported display brightness.
@@ -233,7 +273,7 @@ Find Start Menu, Store and portable apps. Launch, switch, minimize and request a
 </td>
 <td valign="top">
 
-<img src="docs/media/voice.webp" width="100%" alt="WinPalm voice typing with an illustrated Windows transcription" />
+<img src="docs/media/voice.webp?v=b573f5e" width="100%" alt="Dictate from the Trackpad microphone into a Windows app using offline speech recognition" />
 
 #### Local voice typing
 On trusted HTTPS, tap the **Trackpad** microphone to dictate directly into the active Windows app, or use the typing panel with **Live** off to review first. You can stop even while the microphone is opening; audio stays on your network and uses a compatible installed offline Windows speech recognizer.
@@ -267,7 +307,7 @@ audio or screen recording.
 </tr>
 </table>
 
-<sub>Animated previews from the updated 101-second launch film, including screen mirroring and the redesigned Windows interface. Phone UI and illustrated PC responses; no live Windows footage.</sub>
+<sub>Screenshots show the WinPalm 1.2 web client with a simulated host. The animations use illustrated Windows interactions from the 101-second launch film.</sub>
 
 ### Phone settings and devices
 
@@ -279,7 +319,7 @@ For slides, use large arrow keys. For games, make a WASD layout. For movie night
 
 <div align="center">
 
-<a href="https://winpalm.rsapplication.com/#film"><img src="docs/media/film.jpg" width="640" alt="Watch the complete WinPalm launch film" /></a>
+<a href="https://winpalm.rsapplication.com/#film"><img src="docs/media/film.jpg?v=b573f5e" width="640" alt="Watch the 101-second WinPalm 1.2 film featuring fullscreen touch and pinned previews" /></a>
 
 <sub><a href="https://winpalm.rsapplication.com/#film">▶ Watch the 101-second film on winpalm.rsapplication.com</a></sub>
 
@@ -370,7 +410,7 @@ Builds, dependencies, caches and local reports go to `../winpalm-dev/`. The sour
 
 Future releases follow CmdPalm's routine: update the changelog, run **`bun scripts/bump-version.ts VERSION`**, commit and push, then tag **`vVERSION`**. The release workflow runs native x64/ARM64 checks, builds setup, verifies checksums and publishes the release. See [CONTRIBUTING.md](CONTRIBUTING.md), [the release guide](docs/RELEASING.md) and [the protocol](docs/PROTOCOL.md).
 
-When the launch film changes, regenerate the README animations and poster with **`scripts/readme-media.sh ../winpalm-dev/launch-film/renders/winpalm-launch-settings-2026-11-18.mp4`**. The [film manifest](docs/media/manifest.json) records the master and preview hashes. Publish the matching film and posters on the website together.
+When the launch film changes, regenerate the README animations and poster with **`scripts/readme-media.sh ../winpalm-dev/launch-film/renders/winpalm-launch-1.2.mp4`**. Pass the verified screenshot directory as a second argument if it lives outside the adjacent website checkout. The [media manifest](docs/media/manifest.json) records the source, cut times and output hashes.
 
 ## License
 

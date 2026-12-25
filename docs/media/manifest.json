@@ -1,18 +1,82 @@
 {
-  "sourceFile": "winpalm-launch-settings-2026-11-18.mp4",
-  "sourceSha256": "d73e442b178a6a52fd5a9a1a23f5d27a8ea5469e5406aee8a8d6077a967e9cc3",
-  "posterSeconds": 12.5,
+  "sourceFile": "winpalm-launch-1.2.mp4",
+  "sourceSha256": "b573f5e665f2d0158984bfd74c2cc09a68e586a859882306e8a1dc0fba2f44dc",
+  "posterSeconds": 34.1,
+  "appCommit": "b5c21d119b2db767be8f2b3d7ab26cc403a46ca7",
+  "screenshotSource": "WinPalm web client, mobile Chrome emulation at 2x with simulated host and illustrated Windows desktop",
+  "heroCuts": [
+    [
+      32.5,
+      3.2
+    ],
+    [
+      36.5,
+      3.1
+    ],
+    [
+      20.6,
+      3.0
+    ],
+    [
+      50.5,
+      3.1
+    ],
+    [
+      54.5,
+      2.2
+    ],
+    [
+      60.5,
+      4.9
+    ]
+  ],
+  "chapters": {
+    "display": [
+      32.4,
+      7.2
+    ],
+    "trackpad": [
+      14.4,
+      9.2
+    ],
+    "keyboard": [
+      24.4,
+      7.2
+    ],
+    "custom": [
+      40.4,
+      5.1
+    ],
+    "deck": [
+      46.4,
+      7.2
+    ],
+    "apps-media": [
+      54.4,
+      5.2
+    ],
+    "voice": [
+      60.4,
+      5.2
+    ]
+  },
   "fullCanvasKeyframes": true,
-  "heroContainsCompleteDisplayTyping": true,
   "outputs": {
-    "voice.webp": "15806d11d0b1ecfa5c7b8a37e2f8bf47749b36f153209abffc3785fb6810d58d",
-    "hero.webp": "a32241937a1e7d07a81867d586b3a8f296b8a150491fecb137ba1b860d0980de",
-    "apps-media.webp": "869018b7035f66f213107a3a63a0dd2a154cb48fd2e10b7ecbda52bac373b5cc",
-    "custom.webp": "4d295df1e5c1c22c661174eaa04ecb7f06cb53869e597f4de3a61f7d25eaea03",
-    "film.jpg": "d8be4d21e8ce39a64f17c9fae99a536fbc0b96a02d1b1119320eefbd3fde2a15",
-    "keyboard.webp": "f926353e8805102072d89f7eaaad61944bdf7ceb008f71f97713fc552452f84b",
-    "display.webp": "2360dafb6d4b483b6028ccba3bf13e23d013f0b05edc7142db0692d63791197e",
-    "deck.webp": "96ca2561190204024c281f399b57a1e56a1ad9a07fb9a37391bbeaff05260c42",
-    "trackpad.webp": "3a6066203a66152b050ab7e9e1c6859971e671c645d170382b3859c72411fb59"
+    "apps-media.webp": "0ddc6f678c9ede17399c750233696c595d888071ecc0b7feb064f7babeb2fec8",
+    "custom.webp": "39eeec99e14ffb231c493305d11d60f40d657f7344846c9ed498960c906b7225",
+    "deck.webp": "6616f012bf877652f408b11236a4adf00b0b7e3ba55de2a8142e069db1b8baf2",
+    "display.webp": "79060dd5c1600da0db290a069e9749f99851092959f468c3e56ca1ac7689b70e",
+    "film.jpg": "773c4aee90bc4c7b5ff0cdfafe39fc79c50e2b23cf1c93a460aa6ec7716775ec",
+    "hero.webp": "ebce0e284542af6cdb1ec4d9bd1fd74b8d34c7de41d335fc0f68fbac48c6843b",
+    "keyboard.webp": "369ffab1b9b63bf1a6df1e06ff2083bff8ea749ffcc7d8d1e27edaf2e9a539f5",
+    "trackpad.webp": "4f10b4ab425d7e99a4c4e7f09ad7c201835f5f8bbe44da9db24b72fe236b0a23",
+    "ui-app-actions.webp": "78d0764c5975f936d456ac764daefeffd7afb64597a4837be028a52fc89c60d2",
+    "ui-display-pinned.webp": "d1304544154e8dbc9b39fc3b202358fc623072400221c7cd7b24cf8e0126381c",
+    "ui-fullscreen.webp": "85e712da543925c617b49283af45533bc6f90deaf00c31e2ed4da746eab23761",
+    "ui-settings-display.webp": "6c1915826cc66fa93bca2ef5fbf1924181a69bc5d0faabcd8bdaef501540e07d",
+    "ui-simple.webp": "b8c91ab80ce6bdf09be7b8826d333a03cd7bd0564e50aeb865e50f2ca2f02b95",
+    "ui-starters.webp": "f1bb3f13fdecd6f2d2f84b8bb95af7c283b24ceb398a35ed67c23aaab587e72d",
+    "ui-trackpad.webp": "2f01e2e858b744c7f0a2eae2b79bb3a2cb2173e7a0f2931bc76b65cef34f1878",
+    "voice.webp": "1675e25a1545ddd0a671381662eadb6b18a97718a4c3cb43790a4b099982ce6e"
   }
 }
